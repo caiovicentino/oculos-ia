@@ -1,0 +1,21 @@
+# runtime e saídas do hub (logs, fotos, gravações de voz, áudios gerados)
+out/
+*.log
+*.tmp
+
+# builds do PlatformIO / compilados
+.pio/
+.pioenvs/
+.piolibdeps/
+hub/tools/vision_check
+firmware/*/tools/*.jpg
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# sistema
+.DS_Store
