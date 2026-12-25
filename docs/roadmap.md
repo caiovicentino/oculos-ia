@@ -1,5 +1,7 @@
 # Roteiro e pendências conhecidas
 
+**Português** · [English](en/roadmap.md)
+
 O que já funciona está descrito no `README.md` e em `docs/arquitetura.md`. Abaixo, o que ainda falta para sair da bancada e virar um vestível utilizável.
 
 ## Curto prazo (deixar o protótipo de bancada redondo)

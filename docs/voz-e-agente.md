@@ -1,5 +1,7 @@
 # Voz e agente: reconhecimento, comandos, síntese e o contrato da ponte
 
+**Português** · [English](en/voice-and-agent.md)
+
 O hub separa duas coisas:
 
 1. **O que precisa ser rápido e seguro é local:** captura do microfone (VAD), reconhecimento de fala, comandos rápidos, clipes de alerta e fallback. Nada disso depende de nuvem.

@@ -1,5 +1,7 @@
 # Arquitetura
 
+**Português** · [English](en/architecture.md)
+
 ## Visão geral
 
 ```

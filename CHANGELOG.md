@@ -1,5 +1,7 @@
 # Changelog
 
+**Português** · [English](CHANGELOG.en.md)
+
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no padrão AAAA-MM-DD.
 
 ## [0.1.0] — 2026-12-24

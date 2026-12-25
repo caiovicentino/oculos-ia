@@ -1,5 +1,7 @@
 # Firmwares (PlatformIO / Arduino)
 
+**Português** · [English](README.en.md)
+
 Três firmwares contam a evolução do protótipo. Todos usam PlatformIO com o framework Arduino para ESP32 (`platform = espressif32@6.9.0`). Instale o [PlatformIO Core](https://platformio.org/install/cli) e rode os comandos dentro da pasta de cada firmware.
 
 | Pasta | Placa | Ambiente PlatformIO | O que faz |

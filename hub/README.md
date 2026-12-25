@@ -1,5 +1,7 @@
 # Hub (`hub/`)
 
+**Português** · [English](README.en.md)
+
 `relay.py` é o centro do protótipo: lê a ESP32-S3 pela USB (ou recebe eventos por HTTP), pede fotos à câmera, guarda eventos, fala alertas e respostas, conversa por voz e conversa com o agente pela ponte. Visão geral da arquitetura: [`../docs/arquitetura.md`](../docs/arquitetura.md). Contrato da ponte e da voz: [`../docs/voz-e-agente.md`](../docs/voz-e-agente.md).
 
 ## Arquivos

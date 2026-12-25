@@ -1,5 +1,7 @@
 # Hardware: peças, pinagem e montagem
 
+**Português** · [English](en/hardware.md)
+
 Este documento descreve o protótipo de bancada usado no desenvolvimento (dezembro de 2026). É um ponto de partida — adapte a pinagem se a sua placa for diferente.
 
 ## Lista de peças (BOM)

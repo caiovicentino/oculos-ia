@@ -1,5 +1,7 @@
 # Óculos IA
 
+**Português** · [English](README.en.md)
+
 Assistente vestível de apoio à mobilidade para pessoas com deficiência visual: um sensor ultrassônico avisa por voz, na hora e sem internet, quando há obstáculo à frente; uma câmera descreve o que está na frente do usuário quando ele pergunta; e um agente de IA conversa por voz em português.
 
 > **Aviso importante:** é um projeto de protótipo aberto (pesquisa e desenvolvimento). **Não é dispositivo médico**, não substitui bengala, cão-guia ou treinamento de orientação e mobilidade, e pode errar leituras e descrições. Use com supervisão e bom senso.
@@ -108,9 +110,3 @@ Issues e pull requests são bem-vindos. Rode `python3 -m unittest discover -s te
 ## Licença
 
 [MIT](LICENSE) © 2026 Caio Vicentino.
-
----
-
-### English overview
-
-**Óculos IA** ("AI Glasses") is an open-source assistive wearable prototype for blind and low-vision users. An ESP32-S3 reads an HC-SR04 ultrasonic sensor and an OV2640 camera; a Python hub streams real-time zone events (STOP/NEAR/FAR), captures photos on demand, speaks pt-BR alerts and local voice commands, and bridges to any HTTP agent that can answer via `POST /say`. See `docs/` (Portuguese) for architecture, hardware wiring, and the protocol.
