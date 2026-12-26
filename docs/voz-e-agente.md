@@ -134,9 +134,16 @@ Além das regras locais (sonar, ms) e da LLM (OLHAR/VOZ, ~15–25 s), o hub pode
 
 - **Modelo:** `typesafe-ai/jev-1.16.0` (TypeSafe System One, aceita texto + imagem), via **Vercel AI Gateway** em `POST https://ai-gateway.vercel.sh/v1/decisions` (API compatível com OpenAI Decisions). Latência medida na bancada: ~1,1–1,6 s por foto (texto+imagem), custo ~US$ 0,00002–0,00004 por chamada.
 - **O que responde:** três perguntas tipadas na mesma chamada — `tem_obstaculo` (probabilidade), `tipo` (parede / móvel / pessoa / degrau_buraco / objeto / veículo / vazio) e `risco` (pare / aviso / livre).
-- **Como o hub usa:** PARE e AVISO não chamam mais a LLM quando o Jev está ativo. PARE fala o clipe local na hora e, quando o Jev confirma tipo com `tem_obstaculo ≥ 0,55` e confiança ≥ 0,40, fala o complemento curto pelo TTS local (ex.: "É uma parede logo à frente."). AVISO fala "Atenção: parece uma parede à frente." (ou clipe genérico se o Jev estiver incerto/com erro). **OLHAR e VOZ continuam com a LLM** (descrição completa, leitura, conversa).
+- **Como o hub usa:** PARE e AVISO não chamam mais a LLM quando o Jev está ativo. PARE fala o clipe local na hora e, quando o Jev confirma tipo com `tem_obstaculo ≥ 0,55` e confiança ≥ 0,40, fala o complemento curto pelo TTS local (ex.: "É uma parede logo à frente."). AVISO fala "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros." — a distância do sonar entra na frase; se o Jev estiver incerto/com erro, toca o clipe genérico. **OLHAR e VOZ continuam com a LLM** (descrição completa, leitura, conversa).
 - **Configuração:** `OCULOS_JEV_KEY_FILE` (arquivo privado com a chave do AI Gateway, `chmod 600`, fora do repositório) ou `OCULOS_JEV_KEY`, ou ainda `AI_GATEWAY_API_KEY`; modelo em `OCULOS_JEV_MODEL` (padrão `typesafe-ai/jev-1.16.0`); desliga com `--no-jev` ou `OCULOS_JEV=0`.
 - **Teste isolado:** `python3 tools/jev_check.py foto.jpg --zone PARE --dist 40` imprime tipo, confiança, risco, latência, custo e a frase.
+
+### Como a distância do ultrassom é usada (e o que é descartado)
+
+- **Decisão de zona e segurança:** é sempre do sonar local (PARE ≤ 60 cm, AVISO 60–150 cm, LIVRE acima, com histerese de 72/165 cm e limite de 400 cm). O Jev nunca substitui essa decisão; o campo `risco` dele é informativo e não muda a zona.
+- **Leitura válida:** número entre **3 e 400 cm** vindo da telemetria atual. Ecos curtos de 0,0–0,2 cm (crosstalk), `-` (sem eco) e leituras fora de PARE/AVISO são descartados para OLHAR, VOZ, Jev e para o comando "Qual é a distância?" — antes um 0,1 cm de ruído podia ir como "0 centímetros" para o agente ou fazer o comando dizer "nada ao alcance" estando em PARE.
+- **Fala:** PARE fala a distância no clipe local imediato ("Pare! Obstáculo a 39 centímetros.") e o complemento do Jev não repete; AVISO fala pelo Jev com ", a mais ou menos …" (ou, sem Jev, o agente/clipe genérico com a distância). Sem leitura numérica, o comando de distância diz que há obstáculo mas sem leitura exata, em vez de "caminho livre".
+- **Firmware:** mediana de 3 amostras válidas (com 2 válidas usa a maior, conservadora contra eco curto isolado), compensação de temperatura fixa em 20 °C, atualização ~17 Hz; o alcance típico do HC-SR04 é 2–400 cm com feixe de ~15° (não vê vidro, cortina fina, espuma, degrau para baixo ou objetos fora do cone).
 
 ## Dicas de operação
 

@@ -984,7 +984,7 @@ class TestJevFastLayer(unittest.TestCase):
             try:
                 hub.handle_event({"zone": "AVISO", "distance_cm": 135.0}, allow_snapshot_request=False)
                 a = q.get(timeout=2)
-                self.assertEqual((a["zone"], a["text"]), ("AVISO", "Atenção: parece uma parede à frente."))
+                self.assertEqual((a["zone"], a["text"]), ("AVISO", "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros."))
                 self.assertTrue(a.get("jev"))
                 self.assertEqual(calls, [], "com Jev, AVISO não chama a nuvem")
             finally:
@@ -1010,6 +1010,94 @@ class TestJevFastLayer(unittest.TestCase):
                 self.assertEqual(calls, [])
             finally:
                 relay.classify_glasses = old
+
+
+class TestDistanceSanitized(unittest.TestCase):
+    """A distância do ultrassom é considerada com cuidado: só leitura válida (3–400 cm) em PARE/AVISO entra em fala, OLHAR/VOZ e Jev."""
+
+    def make_hub(self, d):
+        hub = relay.Hub(d, trigger=False, mac_voice=False, rotate=0, enhance=False, use_parakeet=False,
+                        use_local_tts=False, agent_voice=True)
+        return hub
+
+    def _say(self, hub, q, intent):
+        hub.run_local_command(intent)
+        return q.get(timeout=1)["text"]
+
+    def test_voice_distance_command_handles_noise_and_missing_readings(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+
+            def ask(zone, med):
+                with hub.lock:
+                    hub.state["last_telemetry"] = {"zone": zone, "med": med}
+                return self._say(hub, q, "distancia")
+
+            # ruído de 0,1 cm em PARE não pode virar "nada ao alcance" nem "0 centímetros"
+            t = relay.normalize_voice_text(ask("PARE", "0.1"))
+            self.assertIn("cuidado", t)
+            self.assertIn("sem leitura exata", t)
+            self.assertNotIn("nada ao alcance", t)
+            # leitura real em PARE fala a distância
+            self.assertIn("42 centimetros", relay.normalize_voice_text(ask("PARE", "42.5")))
+            # AVISO sem número não vira "caminho livre"
+            t = relay.normalize_voice_text(ask("AVISO", "-"))
+            self.assertIn("obstaculo a frente", t)
+            self.assertIn("sem leitura exata", t)
+            self.assertNotIn("livre", t)
+            # AVISO com número fala a distância arredondada
+            self.assertIn("1 metro e 32 centimetros", relay.normalize_voice_text(ask("AVISO", "132.4")))
+            # LIVRE com eco distante continua dizendo caminho livre + distância; sem eco, nada ao alcance
+            t = relay.normalize_voice_text(ask("LIVRE", "230.0"))
+            self.assertIn("2 metros e 30 centimetros", t)
+            self.assertIn("livre", t)
+            self.assertIn("nada ao alcance", relay.normalize_voice_text(ask("LIVRE", "-")))
+            self.assertIn("sem leitura agora", relay.normalize_voice_text(ask("FALHA", "-")))
+
+    def test_look_and_voice_ask_only_accept_valid_sonar_distance(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub = self.make_hub(d)
+            hub.serial = FakeSerial()
+            calls = []
+            hub.fire = lambda ev, snapshot=None: calls.append(dict(ev)) or {"ok": True, "dry_run": True}
+            # OLHAR: ruído 0,1 cm em PARE → None; AVISO 132,4 → 132,4; LIVRE com eco 42 → None
+            with hub.lock:
+                hub.state["last_telemetry"] = {"zone": "PARE", "med": "0.1"}
+            res = hub.look_now()
+            self.assertIsNone(res["distance_cm"])
+            hub.pending = None
+            hub.pending_agent.clear()
+            with hub.lock:
+                hub.state["last_telemetry"] = {"zone": "AVISO", "med": "132.4"}
+            res = hub.look_now()
+            self.assertEqual(res["distance_cm"], 132.4)
+            hub.pending = None
+            hub.pending_agent.clear()
+            # VOZ: mesma regra no evento enviado ao agente
+            with hub.lock:
+                hub.state["last_telemetry"] = {"zone": "PARE", "med": "0.2"}
+            hub.voice_ask("tem algo na minha frente?")
+            self.assertIsNone(hub.pending["distance_cm"])
+            hub.pending = None
+            hub.pending_agent.clear()
+            with hub.lock:
+                hub.state["last_telemetry"] = {"zone": "AVISO", "med": "141.7"}
+            hub.voice_ask("tem algo na minha frente?")
+            self.assertEqual(hub.pending["distance_cm"], 141.7)
+            hub.pending = None
+            hub.pending_agent.clear()
+
+    def test_jev_aviso_phrase_carries_sonar_distance(self):
+        r = {"ok": True, "tem_obstaculo": 0.92, "tipo": "parede", "tipo_conf": 0.80, "risco": "aviso"}
+        phrase, why = relay.jev_phrase_for_zone("AVISO", r, 135.0)
+        self.assertEqual(phrase, "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros.")
+        # PARE: o clipe local já disse a distância; complemento não repete
+        p2, _ = relay.jev_phrase_for_zone("PARE", r, 39.0)
+        self.assertEqual(p2, "É uma parede logo à frente.")
+        # distância inválida/ausente não entra na frase
+        p3, _ = relay.jev_phrase_for_zone("AVISO", r, 0.2)
+        self.assertEqual(p3, "Atenção: parece uma parede à frente.")
 
 
 if __name__ == "__main__":

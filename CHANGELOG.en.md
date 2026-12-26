@@ -4,6 +4,14 @@
 
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are AAAA-MM-DD.
 
+## [0.2.1] — 2026-12-26
+
+### Fixed
+
+- **Ultrasonic distance in Jev speech:** the AVISO spoken by Jev now includes the sonar distance ("Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros."); PARE keeps the distance in the immediate local clip and the complement does not repeat it.
+- **Distance sanitised across the hub:** only a numeric reading between 3 and 400 cm from the current telemetry in PARE/AVISO is accepted. Noise of 0.1 cm (crosstalk) or `-` no longer reach OLHAR/VOZ/Jev as a distance nor the "Qual é a distância?" command; in that case the command says there is an obstacle but no exact reading (it could previously say "nothing in range" while in PARE).
+- Hub tests: **38** (3 new in `TestDistanceSanitized`).
+
 ## [0.2.0] — 2026-12-26
 
 ### Added

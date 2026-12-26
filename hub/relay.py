@@ -1342,6 +1342,25 @@ class Hub:
         if listener.active:
             listener._set_state("listening")
 
+    @staticmethod
+    def _sanitize_cm(value, lo=3.0, hi=400.0):
+        """Distância confiável do HC-SR04: número entre lo e hi cm (descarta ruído 0,0–0,2 cm, '-', NaN)."""
+        try:
+            cm = float(value)
+        except (TypeError, ValueError):
+            return None
+        if cm != cm or cm < lo or cm > hi:
+            return None
+        return cm
+
+    def _current_distance_cm(self, allowed_zones=("PARE", "AVISO")):
+        """Distância válida da telemetria ATUAL, só quando o sonar está em PARE/AVISO e a leitura é confiável (3–400 cm)."""
+        with self.lock:
+            lt = dict(self.state.get("last_telemetry") or {})
+        if allowed_zones and lt.get("zone") not in allowed_zones:
+            return None
+        return self._sanitize_cm(lt.get("med"))
+
     def run_local_command(self, intent, text=None):
         """Executa um comando falado localmente. Devolve True se tratou (não vai para a nuvem)."""
         if intent == "silenciar":
@@ -1375,25 +1394,21 @@ class Hub:
             return True
         if intent == "distancia":
             with self.lock:
-                lt = self.state.get("last_telemetry") or {}
+                lt = dict(self.state.get("last_telemetry") or {})
             zone = lt.get("zone")
-            med = lt.get("med")
-            try:
-                cm = float(med) if med not in (None, "-") else None
-            except (TypeError, ValueError):
-                cm = None
-            if zone == "FALHA" or (cm is None and zone not in (None, "LIVRE")):
+            cm = self._sanitize_cm(lt.get("med"))
+            if zone == "FALHA":
                 phrase = "O sensor está sem leitura agora."
-            elif cm is None or cm < 5.0:
-                phrase = "Nada ao alcance do sensor. O caminho está livre."
+            elif zone == "PARE":
+                phrase = (f"Cuidado! Tem um obstáculo a {dist_ptbr(cm)}." if cm is not None
+                          else "Cuidado! Tem um obstáculo muito perto, mas sem leitura exata de distância.")
+            elif zone == "AVISO":
+                phrase = (f"Tem um obstáculo à frente, a {dist_ptbr(cm)}." if cm is not None
+                          else "Tem um obstáculo à frente, mas sem leitura exata de distância agora.")
+            elif cm is not None:
+                phrase = f"O objeto mais próximo está a {dist_ptbr(cm)}. O caminho está livre."
             else:
-                d = dist_ptbr(cm)
-                if zone == "PARE":
-                    phrase = f"Cuidado! Tem um obstáculo a {d}."
-                elif zone == "AVISO":
-                    phrase = f"Tem um obstáculo à frente, a {d}."
-                else:
-                    phrase = f"O objeto mais próximo está a {d}. O caminho está livre."
+                phrase = "Nada ao alcance do sensor. O caminho está livre."
             self.local_say(phrase, intent=intent)
             return True
         if intent == "olhar":
@@ -1668,7 +1683,7 @@ class Hub:
     def _on_confirmed_pare(self, ev):
         """PARE confirmado: clipe local IMEDIATO (prioridade 3). O agente é chamado UMA vez por obstáculo só para
         complementar com o contexto visual; repetição estática não fala nem gasta cota."""
-        cm = ev.get("distance_cm") if isinstance(ev.get("distance_cm"), (int, float)) else None
+        cm = self._sanitize_cm(ev.get("distance_cm"))
         now = time.time()
         speak = False
         reason = ""
@@ -1743,11 +1758,11 @@ class Hub:
         t = threading.Thread(target=self._jev_decide, args=(ev, path), name="jev-decide", daemon=True)
         t.start()
 
-    def _jev_fallback_generic(self, ev, why="incerteza do Jev"):
+    def _jev_fallback_generic(self, ev, why="incerteza do Jev", cm=None):
         """Sem classificação confiável do Jev: AVISO fala o clipe genérico; PARE já falou o clipe local."""
         if ev.get("zone") != "AVISO":
             return
-        alert = self.voice.make_alert("AVISO", ev.get("distance_cm"))
+        alert = self.voice.make_alert("AVISO", cm if cm is not None else self._sanitize_cm(ev.get("distance_cm")))
         alert.update({"agent": False, "fallback": True, "jev": False, "event_id": ev.get("event_id"), "note": why})
         self.log("JEV incerto → clipe genérico de AVISO (%s)" % why)
         self.voice._emit(alert)
@@ -1755,22 +1770,27 @@ class Hub:
     def _jev_decide(self, ev, path):
         zone = ev.get("zone") or "AVISO"
         eid = ev.get("event_id") or f"jev-{int(time.time() * 1000)}"
-        cm = ev.get("distance_cm") if isinstance(ev.get("distance_cm"), (int, float)) else None
+        cm = self._sanitize_cm(ev.get("distance_cm"))
+        if cm is None:  # EVENT sem distância numérica: tenta a telemetria atual, se estiver na mesma zona
+            with self.lock:
+                lt = dict(self.state.get("last_telemetry") or {})
+            if lt.get("zone") == zone:
+                cm = self._sanitize_cm(lt.get("med"))
         jev = self.jev
         if jev is None:
-            self._jev_fallback_generic(ev, "Jev não configurado")
+            self._jev_fallback_generic(ev, "Jev não configurado", cm)
             return
         t0 = time.time()
         try:
             res = classify_glasses(jev, jev_state_text(zone, cm), path)
         except Exception as e:  # noqa: BLE001
             self.log(f"JEV erro na classificação ({e}) → fallback local")
-            self._jev_fallback_generic(ev, "erro no Jev")
+            self._jev_fallback_generic(ev, "erro no Jev", cm)
             return
-        phrase, why = jev_phrase_for_zone(zone, res)
+        phrase, why = jev_phrase_for_zone(zone, res, cm)
         self.log("JEV classificou " + json.dumps({"zone": zone, "tem_obstaculo": round(res.get("tem_obstaculo", 0.0), 2), "tipo": res.get("tipo"), "tipo_conf": round(res.get("tipo_conf", 0.0), 2), "risco": res.get("risco"), "ms": res.get("ms"), "cost": res.get("cost"), "frase": phrase, "motivo": why}, ensure_ascii=False))
         if not phrase:
-            self._jev_fallback_generic(ev, why)
+            self._jev_fallback_generic(ev, why, cm)
             return
         clip = None
         if self.tts_local is not None and self.tts_local.available():
@@ -1909,11 +1929,7 @@ class Hub:
             if self.pending is not None:
                 return {"ok": False, "error": "já existe uma captura em andamento"}
             lt = self.state.get("last_telemetry") or {}
-            med = lt.get("med")
-            try:
-                dist = float(med) if med not in (None, "-") else None
-            except ValueError:
-                dist = None
+            dist = self._sanitize_cm(lt.get("med")) if lt.get("zone") in ("PARE", "AVISO") else None
             eid = f"look-{int(time.time() * 1000)}"
             ev = {"device": "oculos-ia-bench", "zone": "OLHAR", "event_id": eid, "distance_cm": dist,
                   "raw_cm": None, "ms": lt.get("ms"), "ts": int(time.time()), "hub_ts": now_iso(),
@@ -1963,11 +1979,7 @@ class Hub:
             return {"ok": False, "error": "sem texto"}
         with self.lock:
             lt = self.state.get("last_telemetry") or {}
-            med = lt.get("med")
-            try:
-                dist = float(med) if med not in (None, "-") else None
-            except (TypeError, ValueError):
-                dist = None
+            dist = self._sanitize_cm(lt.get("med")) if lt.get("zone") in ("PARE", "AVISO") else None
             eid = f"voz-{int(time.time() * 1000)}"
             ev = {"device": "oculos-ia-bench", "zone": "VOZ", "event_id": eid, "user_text": text, "distance_cm": dist,
                   "raw_cm": None, "ms": lt.get("ms"), "ts": int(time.time()), "hub_ts": now_iso(),

@@ -4,6 +4,14 @@
 
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no padrão AAAA-MM-DD.
 
+## [0.2.1] — 2026-12-26
+
+### Corrigido
+
+- **Distância do ultrassom na fala do Jev:** o AVISO falado pelo Jev agora inclui a distância do sonar ("Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros."); o PARE continua com a distância no clipe local imediato e o complemento não a repete.
+- **Distância sanitizada em todo o hub:** só entra leitura numérica entre 3 e 400 cm da telemetria atual em PARE/AVISO. Ruído de 0,1 cm (crosstalk) ou `-` não vão mais como distância para OLHAR/VOZ/Jev nem para o comando "Qual é a distância?"; nesse caso o comando diz que há obstáculo mas sem leitura exata (antes podia dizer "nada ao alcance" estando em PARE).
+- Testes do hub: **38** (3 novos em `TestDistanceSanitized`).
+
 ## [0.2.0] — 2026-12-26
 
 ### Adicionado

@@ -134,9 +134,16 @@ Besides the local rules (sonar, ms) and the LLM (OLHAR/VOZ, ~15–25 s), the hub
 
 - **Model:** `typesafe-ai/jev-1.16.0` (TypeSafe System One, accepts text + image) through the **Vercel AI Gateway** at `POST https://ai-gateway.vercel.sh/v1/decisions` (OpenAI-compatible Decisions API). Measured latency on the bench: ~1.1–1.6 s per photo (text + image), cost ~US$ 0.00002–0.00004 per call.
 - **What it answers:** three typed questions in one call — `tem_obstaculo` (probability), `tipo` (parede / movel / pessoa / degrau_buraco / objeto / veiculo / vazio) and `risco` (pare / aviso / livre).
-- **How the hub uses it:** PARE and AVISO no longer call the LLM when Jev is active. PARE plays the local clip at once and, when Jev confirms the type with `tem_obstaculo ≥ 0.55` and confidence ≥ 0.40, speaks the short complement through local TTS (e.g. "É uma parede logo à frente."). AVISO speaks "Atenção: parece uma parede à frente." (or the generic clip if Jev is uncertain/fails). **OLHAR and VOZ remain with the LLM** (full description, reading, conversation).
+- **How the hub uses it:** PARE and AVISO no longer call the LLM when Jev is active. PARE plays the local clip at once and, when Jev confirms the type with `tem_obstaculo ≥ 0.55` and confidence ≥ 0.40, speaks the short complement through local TTS (e.g. "É uma parede logo à frente."). AVISO speaks "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros." — the sonar distance is included in the sentence; if Jev is uncertain/fails, the generic clip plays. **OLHAR and VOZ remain with the LLM** (full description, reading, conversation).
 - **Configuration:** `OCULOS_JEV_KEY_FILE` (private file with the AI Gateway key, `chmod 600`, outside the repository) or `OCULOS_JEV_KEY`, or `AI_GATEWAY_API_KEY`; model in `OCULOS_JEV_MODEL` (default `typesafe-ai/jev-1.16.0`); disable with `--no-jev` or `OCULOS_JEV=0`.
 - **Isolated test:** `python3 tools/jev_check.py photo.jpg --zone PARE --dist 40` prints type, confidence, risk, latency, cost and the sentence.
+
+### How the ultrasonic distance is used (and what is discarded)
+
+- **Zone and safety decisions:** always from the local sonar (PARE ≤ 60 cm, AVISO 60–150 cm, LIVRE above, hysteresis 72/165 cm, 400 cm maximum). Jev never replaces that decision; its `risco` field is informative and does not change the zone.
+- **Valid reading:** a number between **3 and 400 cm** from the current telemetry. Short echoes of 0.0–0.2 cm (crosstalk), `-` (no echo) and readings outside PARE/AVISO are discarded for OLHAR, VOZ, Jev and the "Qual é a distância?" command — previously a 0.1 cm noise value could be sent as "0 centímetros" to the agent or make the command say "nothing in range" while in PARE.
+- **Speech:** PARE speaks the distance in the immediate local clip ("Pare! Obstáculo a 39 centímetros.") and the Jev complement does not repeat it; AVISO speaks through Jev with ", a mais ou menos …" (or, without Jev, the agent/generic clip with the distance). With no numeric reading, the distance command says there is an obstacle but no exact reading, instead of "path clear".
+- **Firmware:** median of 3 valid samples (with 2 valid samples it uses the larger one, conservative against an isolated short echo), temperature compensation fixed at 20 °C, ~17 Hz update; HC-SR04 typical range 2–400 cm with a ~15° beam (does not see glass, thin curtains, foam, steps down or objects outside the cone).
 
 ## Operating tips
 

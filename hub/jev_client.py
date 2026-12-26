@@ -203,9 +203,26 @@ def state_text(zone, distance_cm=None, extra=""):
     return (base + (" " + extra).strip()) if extra else base
 
 
-def phrase_for_zone(zone, result, min_obstacle=0.55, min_type_conf=0.40):
+def dist_ptbr(cm):
+    """135 -> '1 metro e 35 centímetros'; 42 -> '42 centímetros'."""
+    try:
+        cm = float(cm)
+    except (TypeError, ValueError):
+        return None
+    if cm != cm or cm < 5.0 or cm > 400.0:
+        return None
+    total = int(round(cm))
+    if total < 100:
+        return "%d centímetros" % total
+    m, c = divmod(total, 100)
+    return "%d metro%s" % (m, "s" if m > 1 else "") + ("" if c == 0 else " e %d centímetros" % c)
+
+
+def phrase_for_zone(zone, result, distance_cm=None, min_obstacle=0.55, min_type_conf=0.40):
     """Escolhe a frase curta para a zona, ou None se a classificação for incerta/vazia.
-    Devolve (frase, motivo) — frase None significa: não complementar (PARE) ou usar clipe genérico (AVISO)."""
+    Devolve (frase, motivo) — frase None significa: não complementar (PARE) ou usar clipe genérico (AVISO).
+    No AVISO (que é o aviso principal quando o Jev está ativo), a distância do sonar entra na frase;
+    no PARE o clipe local imediato já disse a distância, então o complemento não a repete."""
     if not result or not result.get("ok"):
         return None, "sem resultado"
     tipo = result.get("tipo") or ""
@@ -215,4 +232,9 @@ def phrase_for_zone(zone, result, min_obstacle=0.55, min_type_conf=0.40):
         return None, "tipo incerto (%r)" % tipo
     if result.get("tipo_conf", 0.0) < min_type_conf:
         return None, "baixa confiança no tipo %s (%.2f)" % (tipo, result.get("tipo_conf", 0.0))
-    return PHRASES[zone][tipo], "tipo=%s conf=%.2f" % (tipo, result.get("tipo_conf", 0.0))
+    phrase = PHRASES[zone][tipo]
+    if zone == "AVISO":
+        d = dist_ptbr(distance_cm)
+        if d:
+            phrase = phrase[:-1] + (", a mais ou menos %s." % d)
+    return phrase, "tipo=%s conf=%.2f%s" % (tipo, result.get("tipo_conf", 0.0), (" dist=%s" % dist_ptbr(distance_cm)) if zone == "AVISO" and dist_ptbr(distance_cm) else "")
