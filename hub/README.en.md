@@ -14,6 +14,7 @@
 | `tools/parakeet_transcribe.mjs` | local transcription with NVIDIA Parakeet TDT 0.6B v3 int8 (sherpa-onnx) |
 | `tools/supertonic_tts.mjs` | local offline TTS (Supertonic 3 int8, sherpa-onnx) for quick commands |
 | `tools/vision_check.swift` | optional scene classifier (Apple Vision, macOS) for `--vision-gate` |
+| `jev_client.py` + `tools/jev_check.py` | **Jev fast layer** (TypeSafe System One via Vercel AI Gateway): classifies the photo in ~1 s (wall, furniture, person, step/hole, object, vehicle) and returns the short sentence for local TTS; disabled without a key |
 | `examples/local_bridge.py` | minimal example agent for the bridge (tests the flow without cloud/LLM) |
 | `tests/test_hub_voice.py` | tests (rotation, VAD/transcription, commands, fallback, audio arbitration, AVISO anti-repeat) |
 
@@ -55,6 +56,28 @@ python3 -m unittest discover -s tests -v
 | `GLASSES_VOICE_INPUT` | input device (CoreAudio) | `default` |
 | `GLASSES_ASR_GAIN_DB` | digital gain before the recognizer | `18` |
 | `GLASSES_VISION_BIN` | compiled `vision_check` binary | `tools/vision_check` |
+| `OCULOS_JEV` | `0` disables the Jev fast layer | on when a key exists |
+| `OCULOS_JEV_KEY` / `OCULOS_JEV_KEY_FILE` | Vercel AI Gateway key (or file containing it) — takes precedence over `AI_GATEWAY_API_KEY` | — |
+| `VERCEL_AI_GATEWAY_KEY_FILE` / `AI_GATEWAY_API_KEY` | alternatives for the same gateway key | — |
+| `OCULOS_JEV_MODEL` | decision model (must support vision) | `typesafe-ai/jev-1.16.0` |
+| `OCULOS_JEV_URL` | gateway endpoint | `https://ai-gateway.vercel.sh/v1/decisions` |
+
+## Jev fast layer (optional, recommended)
+
+With a **Vercel AI Gateway** key configured (`OCULOS_JEV_KEY_FILE` pointing to a private file holding the key, or `AI_GATEWAY_API_KEY`), the hub uses the **Jev** decision model (`typesafe-ai/jev-1.16.0`, vision-capable) to classify the scene in ~1–1.6 s and answer **PARE** and **AVISO** alerts without calling the LLM:
+
+- Confirmed PARE → immediate local clip `voice/pare.wav` (priority 3) + the photo goes to Jev, which returns `parede` / `movel` / `pessoa` / `degrau_buraco` / `objeto` / `veiculo` / `vazio` and probabilities; if `tem_obstaculo ≥ 0.55` and type confidence ≥ 0.40, the hub speaks the short sentence through local TTS (e.g. "É uma parede logo à frente.") right after the clip, without repeating "Pare!".
+- AVISO → Jev classifies the photo and the hub speaks "Atenção: parece uma parede à frente." (or furniture/person/…); if Jev is uncertain, errors or there is no photo, the generic clip `voice/aviso.wav` plays.
+- **The LLM/agent remains responsible for OLHAR and VOZ** (full description, reading, conversation). FALHA never calls the cloud.
+- Without a key (or with `--no-jev` / `OCULOS_JEV=0`), behaviour is as before: PARE/AVISO call the agent bridge.
+
+The key never goes into code or the repository. Store it in a file with restricted permissions (e.g. `chmod 600`) outside the repo, point the `OCULOS_JEV_KEY_FILE` variable to that file and start the hub as usual:
+
+```bash
+python3 relay.py --agent-voice --http-port 8787
+# isolated test on a photo (with OCULOS_JEV_KEY_FILE already pointing to the key file):
+python3 tools/jev_check.py photo.jpg --zone PARE --dist 40
+```
 
 ## Running
 
@@ -79,6 +102,7 @@ python3 relay.py --simulate '{"test":true,"zone":"PARE","distance_cm":38}'   # i
 | `--rotate {0,90,180,270}` | photo rotation (default 180: camera mounted upside down) |
 | `--no-enhance` | do not apply brightness/contrast/gamma enhancement |
 | `--vision-gate` | experimental: AVISO only speaks if Apple Vision confirms the scene |
+| `--no-jev` | do not use Jev even with a key configured |
 | `--voice-input` | microphone input device |
 | `--no-parakeet` | use only whisper.cpp as recognizer |
 | `--whisper-model` | path to `ggml-small.bin` |
@@ -109,8 +133,9 @@ cd hub
 python3 -m unittest discover -s tests -v
 ```
 
-- **31 tests**: 30 always run (they need `ffmpeg` to generate a synthetic JPEG; without ffmpeg the 3 rotation tests are skipped) and 1 is optional with the real Parakeet. Result on the bench: `OK (skipped=1)` without the models; with `SHERPA_ONNX_ADDON`, `PARAKEET_MODEL_DIR` and `OCULOS_TEST_VOICE_WAV` pointing to a 16 kHz mono WAV of pt-BR speech, the 25th passes too.
+- **35 tests**: 34 always run (they need `ffmpeg` to generate a synthetic JPEG; without ffmpeg the 3 rotation tests are skipped) and 1 is optional with the real Parakeet. Result on the bench: `OK (skipped=1)` without the models; with `SHERPA_ONNX_ADDON`, `PARAKEET_MODEL_DIR` and `OCULOS_TEST_VOICE_WAV` pointing to a 16 kHz mono WAV of pt-BR speech, the 25th passes too.
 - The test uses a synthetic JPEG (ffmpeg test bars) and the WAVs in `voice/`; no real user photo or recording enters the repository.
+- Jev tests use a fake client (`OCULOS_JEV=0` in the test module); no real gateway call is made by the suite. To test for real, run `python3 tools/jev_check.py photo.jpg --zone PARE --dist 40` with the `OCULOS_JEV_KEY_FILE` variable pointing to the private key file.
 
 ## Troubleshooting
 

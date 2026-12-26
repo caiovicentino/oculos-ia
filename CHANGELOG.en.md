@@ -4,6 +4,15 @@
 
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are AAAA-MM-DD.
 
+## [0.2.0] — 2026-12-26
+
+### Added
+
+- **Jev fast layer (optional):** with a Vercel AI Gateway key (`OCULOS_JEV_KEY_FILE` or `AI_GATEWAY_API_KEY`), the hub uses the `typesafe-ai/jev-1.16.0` decision model (TypeSafe System One, vision-capable) through `POST /v1/decisions` to classify the photo of **PARE** and **AVISO** alerts in ~1–1.6 s (wall, furniture, person, step/hole, object, vehicle, empty; risk; probabilities). The hub speaks the short sentence through local TTS (e.g. "É uma parede logo à frente.") and **does not call the LLM** for those alerts; the LLM remains for OLHAR/VOZ (full description, reading, conversation). Without a key, or with `--no-jev` / `OCULOS_JEV=0`, the previous behaviour is unchanged.
+- `hub/jev_client.py` (stdlib client for `/v1/decisions`, typed questions and per-zone phrases, with confidence gating: `tem_obstaculo ≥ 0.55` and type confidence ≥ 0.40) and `hub/tools/jev_check.py` (isolated test on a photo).
+- Jev failure/uncertainty falls back to the local clip: AVISO uses `voice/aviso.wav`; PARE has already spoken its local clip immediately.
+- Hub tests: **35** (4 new in `TestJevFastLayer` with a fake client; the suite never calls the gateway).
+
 ## [0.1.1] — 2026-12-26
 
 ### Fixed

@@ -128,6 +128,16 @@ curl -s -X POST http://<HUB>:8787/event -H 'Content-Type: application/json' \
 
 O exemplo pode ser trocado por qualquer serviço (n8n, Make, um endpoint próprio, um script com LLM): basta aceitar o POST nesse formato e chamar `/say`.
 
+## Camada rápida Jev (opcional)
+
+Além das regras locais (sonar, ms) e da LLM (OLHAR/VOZ, ~15–25 s), o hub pode usar um **modelo de decisão** para classificar a cena rapidamente:
+
+- **Modelo:** `typesafe-ai/jev-1.16.0` (TypeSafe System One, aceita texto + imagem), via **Vercel AI Gateway** em `POST https://ai-gateway.vercel.sh/v1/decisions` (API compatível com OpenAI Decisions). Latência medida na bancada: ~1,1–1,6 s por foto (texto+imagem), custo ~US$ 0,00002–0,00004 por chamada.
+- **O que responde:** três perguntas tipadas na mesma chamada — `tem_obstaculo` (probabilidade), `tipo` (parede / móvel / pessoa / degrau_buraco / objeto / veículo / vazio) e `risco` (pare / aviso / livre).
+- **Como o hub usa:** PARE e AVISO não chamam mais a LLM quando o Jev está ativo. PARE fala o clipe local na hora e, quando o Jev confirma tipo com `tem_obstaculo ≥ 0,55` e confiança ≥ 0,40, fala o complemento curto pelo TTS local (ex.: "É uma parede logo à frente."). AVISO fala "Atenção: parece uma parede à frente." (ou clipe genérico se o Jev estiver incerto/com erro). **OLHAR e VOZ continuam com a LLM** (descrição completa, leitura, conversa).
+- **Configuração:** `OCULOS_JEV_KEY_FILE` (arquivo privado com a chave do AI Gateway, `chmod 600`, fora do repositório) ou `OCULOS_JEV_KEY`, ou ainda `AI_GATEWAY_API_KEY`; modelo em `OCULOS_JEV_MODEL` (padrão `typesafe-ai/jev-1.16.0`); desliga com `--no-jev` ou `OCULOS_JEV=0`.
+- **Teste isolado:** `python3 tools/jev_check.py foto.jpg --zone PARE --dist 40` imprime tipo, confiança, risco, latência, custo e a frase.
+
 ## Dicas de operação
 
 - O tempo de resposta do agente é o gargalo das perguntas abertas (na bancada, ~15–25 s na nuvem). Comandos rápidos e alertas não esperam o agente.

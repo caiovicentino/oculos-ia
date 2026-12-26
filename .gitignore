@@ -17,5 +17,9 @@ __pycache__/
 .venv/
 venv/
 
+# segredos nunca entram no repositório
+*.key
+*.pem
+
 # sistema
 .DS_Store

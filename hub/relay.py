@@ -42,6 +42,10 @@ from array import array
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+try:  # camada rápida opcional (Jev via Vercel AI Gateway); sem chave/config fica desligada
+    from jev_client import JevClient, classify_glasses, state_text as jev_state_text, phrase_for_zone as jev_phrase_for_zone
+except Exception:  # noqa: BLE001
+    JevClient = None
 
 def _env_or_file(name):
     """Lê uma variável de ambiente ou, se vazia, o arquivo indicado em <NAME>_FILE."""
@@ -1226,7 +1230,7 @@ try{ if(navigator.wakeLock){ document.addEventListener('click',function(){ navig
 class Hub:
     def __init__(self, out_dir, trigger=True, zones=None, cooldown_scale=1.0, mac_voice=True, vision_gate=False, agent_voice=False,
                  rotate=180, enhance=True, voice_input=VOICE_INPUT, whisper_model=WHISPER_MODEL, whisper_bin=WHISPER_BIN, sox_bin=SOX_BIN,
-                 use_parakeet=True, use_local_tts=True, voice_always=False):
+                 use_parakeet=True, use_local_tts=True, voice_always=False, use_jev=True):
         self.out = out_dir
         os.makedirs(out_dir, exist_ok=True)
         self.vision_gate = vision_gate
@@ -1241,6 +1245,14 @@ class Hub:
         self.voice_clients = 0
         self.voice_listener = VoiceListener(self, input_device=voice_input, model=whisper_model, whisper_bin=whisper_bin, sox_bin=sox_bin, parakeet=use_parakeet)
         self.tts_local = LocalTTS(self) if use_local_tts else None
+        self.jev = None
+        if use_jev and JevClient is not None and (os.environ.get("OCULOS_JEV") or "1") != "0":
+            try:
+                self.jev = JevClient.from_env()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"JEV indisponível: {e!r}")
+        if self.jev is not None:
+            self.log(f"JEV camada rápida ativa (modelo {self.jev.model}; alertas PARE/AVISO saem pelo Jev, LLM fica para OLHAR/VOZ)")
         self.trigger_enabled = trigger
         self.zones = dict(zones or TRIGGER_ZONES)
         self.cooldown_scale = cooldown_scale
@@ -1249,6 +1261,7 @@ class Hub:
         self.state = {"started": now_iso(), "last_telemetry": None, "last_event": None, "last_snapshot": None, "triggers": 0, "cam": False, "ready": False,
                       "rotate": rotate, "enhance": bool(enhance), "voice_clients": 0, "voice_always": bool(voice_always),
                       "voice": {"state": "off", "active": False, "input": voice_input, "ts": now_iso()}}
+        self.state["jev"] = {"enabled": bool(self.jev), "model": (self.jev.model if self.jev else None)}
         self.last_trigger = {"zone": None, "t": 0.0}
         self.pending = None  # evento esperando a foto
         self._aviso_announced = None  # {"cm","t","event_id"} do último AVISO que chamou o agente (anti-repetição)
@@ -1568,7 +1581,8 @@ class Hub:
         if zone == "AVISO" and self.agent_voice:
             with self.lock:
                 self._aviso_announced = {"cm": (float(d) if isinstance(d, (int, float)) else None), "t": now, "event_id": ev["event_id"]}
-        if self.agent_voice:
+        jev_fast = bool(self.jev is not None and self.agent_voice and zone == "AVISO")
+        if self.agent_voice and not jev_fast:
             with self.lock:
                 self.pending_agent[ev["event_id"]] = {"ev": ev, "zone": zone, "t": now}
             delay = AGENT_FALLBACK_DELAY.get(zone, 9.0) * max(self.cooldown_scale, 0.01)
@@ -1580,8 +1594,14 @@ class Hub:
             self.send_serial(b"c")  # resposta IMG_BEGIN..IMG_END é tratada no reader
         else:
             snap = os.path.join(self.out, "latest.jpg")
-            self.fire(ev, snap if os.path.exists(snap) else None)
             self.pending = None
+            if jev_fast:
+                if os.path.exists(snap):
+                    self._spawn_jev(ev, snap)
+                else:
+                    self._jev_fallback_generic(ev, "sem foto para o Jev")
+            else:
+                self.fire(ev, snap if os.path.exists(snap) else None)
 
     # ---------- PARE/FALHA locais e imediatos (modo agente) ----------
     def _arm_pare_confirm(self, ev, d, now):
@@ -1702,16 +1722,74 @@ class Hub:
         with self.lock:
             if self._pare_state is not None:
                 self._pare_state["cloud_event_id"] = ev["event_id"]
-            self.pending_agent[ev["event_id"]] = {"ev": ev, "zone": "PARE", "t": now}
+            if self.jev is None:
+                self.pending_agent[ev["event_id"]] = {"ev": ev, "zone": "PARE", "t": now}
         self.pending = ev
         if self.serial is not None:
             self.send_serial(b"c")
         else:
             snap = os.path.join(self.out, "latest.jpg")
-            res = self.fire(ev, snap if os.path.exists(snap) else None)
             self.pending = None
-            if not (res or {}).get("ok"):
-                self.log("PARE: agente não pôde ser acionado para o contexto visual (o clipe local já falou; sem fallback)")
+            if self.jev is not None:
+                if os.path.exists(snap):
+                    self._spawn_jev(ev, snap)
+            else:
+                res = self.fire(ev, snap if os.path.exists(snap) else None)
+                if not (res or {}).get("ok"):
+                    self.log("PARE: agente não pôde ser acionado para o contexto visual (o clipe local já falou; sem fallback)")
+
+    # ---------- camada rápida Jev (classificação de cena via Vercel AI Gateway) ----------
+    def _spawn_jev(self, ev, path):
+        t = threading.Thread(target=self._jev_decide, args=(ev, path), name="jev-decide", daemon=True)
+        t.start()
+
+    def _jev_fallback_generic(self, ev, why="incerteza do Jev"):
+        """Sem classificação confiável do Jev: AVISO fala o clipe genérico; PARE já falou o clipe local."""
+        if ev.get("zone") != "AVISO":
+            return
+        alert = self.voice.make_alert("AVISO", ev.get("distance_cm"))
+        alert.update({"agent": False, "fallback": True, "jev": False, "event_id": ev.get("event_id"), "note": why})
+        self.log("JEV incerto → clipe genérico de AVISO (%s)" % why)
+        self.voice._emit(alert)
+
+    def _jev_decide(self, ev, path):
+        zone = ev.get("zone") or "AVISO"
+        eid = ev.get("event_id") or f"jev-{int(time.time() * 1000)}"
+        cm = ev.get("distance_cm") if isinstance(ev.get("distance_cm"), (int, float)) else None
+        jev = self.jev
+        if jev is None:
+            self._jev_fallback_generic(ev, "Jev não configurado")
+            return
+        t0 = time.time()
+        try:
+            res = classify_glasses(jev, jev_state_text(zone, cm), path)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"JEV erro na classificação ({e}) → fallback local")
+            self._jev_fallback_generic(ev, "erro no Jev")
+            return
+        phrase, why = jev_phrase_for_zone(zone, res)
+        self.log("JEV classificou " + json.dumps({"zone": zone, "tem_obstaculo": round(res.get("tem_obstaculo", 0.0), 2), "tipo": res.get("tipo"), "tipo_conf": round(res.get("tipo_conf", 0.0), 2), "risco": res.get("risco"), "ms": res.get("ms"), "cost": res.get("cost"), "frase": phrase, "motivo": why}, ensure_ascii=False))
+        if not phrase:
+            self._jev_fallback_generic(ev, why)
+            return
+        clip = None
+        if self.tts_local is not None and self.tts_local.available():
+            try:
+                safe_id = "".join(ch for ch in eid if ch.isalnum() or ch in "-_") or str(int(time.time()))
+                out = os.path.join(self.agent_dir, f"agent-jev-{safe_id}.wav")
+                self.tts_local.synthesize(phrase, out)
+                clip = "/voice-agent/" + os.path.basename(out)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"JEV TTS local falhou ({e!r}); fala o texto pelo sistema")
+        # PARE vira complemento "VOZ" (prioridade 2): entra na fila e toca logo depois do clipe local de PARE (prioridade 3)
+        azone = "VOZ" if zone == "PARE" else zone
+        alert = {"type": "alert", "ts": now_iso(), "epoch": time.time(), "zone": azone, "distance_cm": cm,
+                 "text": phrase, "clip": clip, "agent": False, "local": True, "jev": True, "event_id": eid,
+                 "intent": "jev", "latency_ms": res.get("ms")}
+        with self.lock:
+            self.state["last_agent_audio"] = {"event_id": eid, "zone": zone, "text": phrase, "clip": clip, "ts": alert["ts"], "jev": True}
+        self.log("JEV FALOU " + json.dumps({"event_id": eid, "zone": zone, "tipo": res.get("tipo"), "text": phrase, "clip": clip, "total_ms": int((time.time() - t0) * 1000), "cost": res.get("cost")}, ensure_ascii=False))
+        self.voice.emit(alert)
 
     # ---------- voz decidida pelo agente (/say) ----------
     def _agent_fallback(self, event_id):
@@ -1963,13 +2041,17 @@ class Hub:
         self.log(f"SNAPSHOT {path} ({size} bytes; raw={len(data)}; rot={self.rotate} rotated={rotated}) head={data[:2].hex()} tail={data[-2:].hex()}")
         if ev is not None:
             self.pending = None
+            if ev.get("zone") == "AVISO":
+                self.voice.resolve_aviso(ev, path)
+            if self.jev is not None and self.agent_voice and ev.get("zone") in ("PARE", "AVISO"):
+                # camada rápida: o Jev classifica a foto (~1 s) e o hub fala a frase curta pelo TTS local; LLM não é chamada
+                self._spawn_jev(ev, path)
+                return
             res = self.fire(ev, path)
             if self.agent_voice and ev.get("event_id") and not (res or {}).get("ok"):
                 # a ponte recusou/limitou o disparo: não espera o timer, fala o clipe local de segurança
                 self.log("Agente não pôde ser acionado agora → fallback local imediato")
                 self._agent_fallback(ev["event_id"])
-            if ev.get("zone") == "AVISO":
-                self.voice.resolve_aviso(ev, path)
 
     # ---------- serial ----------
     def read_serial_forever(self, port, baud=115200):
@@ -2196,12 +2278,13 @@ def main():
     ap.add_argument("--no-local-tts", action="store_true", help="não gera voz local para comandos; usa a voz do sistema (say/speechSynthesis)")
     ap.add_argument("--no-voice-always", action="store_true", help="microfone só liga com a página /phone em 'Ligar voz' (padrão: escuta contínua desde o boot)")
     ap.add_argument("--no-serial", action="store_true", help="não abre a porta serial: sobe só o HTTP (útil para demo/testes com POST /event e POST /say)")
+    ap.add_argument("--no-jev", action="store_true", help="não usa o Jev (camada rápida via Vercel AI Gateway) mesmo com chave configurada")
     ap.add_argument("--simulate", metavar="JSON", help="injeta um evento sintético e sai")
     a = ap.parse_args()
 
     hub = Hub(a.out_dir, trigger=not a.no_trigger, mac_voice=not a.no_voice_mac, vision_gate=a.vision_gate, agent_voice=a.agent_voice,
               rotate=a.rotate, enhance=not a.no_enhance, voice_input=a.voice_input, whisper_model=a.whisper_model,
-              use_parakeet=not a.no_parakeet, use_local_tts=not a.no_local_tts, voice_always=not a.no_voice_always)
+              use_parakeet=not a.no_parakeet, use_local_tts=not a.no_local_tts, voice_always=not a.no_voice_always, use_jev=not a.no_jev)
     if a.simulate:
         hub.handle_event(json.loads(a.simulate), allow_snapshot_request=False)
         return 0

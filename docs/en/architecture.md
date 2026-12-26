@@ -90,6 +90,7 @@ If the fallback fires and the agent's answer for the same `event_id` arrives lat
 - **Confirmed PARE speaks at once** through the local clip (priority 3, interrupts any audio) and the agent is called **once per encounter** only to add visual context (e.g. "É uma parede branca bem à frente."). The agent reply has its leading "Pare!" stripped (if needed, the complement is re-synthesised by local TTS) and is dropped if the obstacle is no longer in PARE or after 30 s.
 - **A stationary obstacle does not chatter:** after the immediate warning, at most 2 reminders 4 s apart; it speaks earlier only if the obstacle gets ≥ 10 cm closer. The encounter ends after 2 s out of PARE (then a new PARE speaks and calls the agent again).
 - **FALHA** plays the local clip immediately and does not call the agent (there is no photo to describe).
+- **Jev fast layer (optional):** with a Vercel AI Gateway key configured, PARE and AVISO do not call the LLM: the photo goes to the `typesafe-ai/jev-1.16.0` decision model (~1–1.6 s), which returns the obstacle type and risk; the hub speaks the short sentence through local TTS (e.g. "É uma parede logo à frente.") and falls back to the generic clip if classification is uncertain or fails. OLHAR and VOZ remain with the agent. Details in `voice-and-agent.md`.
 
 ### AVISO anti-repeat
 

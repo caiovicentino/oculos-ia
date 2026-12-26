@@ -4,6 +4,15 @@
 
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no padrão AAAA-MM-DD.
 
+## [0.2.0] — 2026-12-26
+
+### Adicionado
+
+- **Camada rápida Jev (opcional):** com uma chave do Vercel AI Gateway (`OCULOS_JEV_KEY_FILE` ou `AI_GATEWAY_API_KEY`), o hub usa o modelo de decisão `typesafe-ai/jev-1.16.0` (TypeSafe System One, com visão) via `POST /v1/decisions` para classificar a foto dos alertas **PARE** e **AVISO** em ~1–1,6 s (parede, móvel, pessoa, degrau/buraco, objeto, veículo, vazio; risco; probabilidades). O hub fala a frase curta pelo TTS local (ex.: "É uma parede logo à frente.") e **não chama a LLM** para esses alertas; a LLM continua para OLHAR/VOZ (descrição completa, leitura, conversa). Sem chave, ou com `--no-jev` / `OCULOS_JEV=0`, o comportamento anterior continua.
+- `hub/jev_client.py` (cliente stdlib do `/v1/decisions`, perguntas tipadas e frases por zona, com trava de confiança: `tem_obstaculo ≥ 0,55` e confiança do tipo ≥ 0,40) e `hub/tools/jev_check.py` (teste isolado numa foto).
+- Falha/incerteza do Jev cai no clipe local: AVISO usa `voice/aviso.wav`; PARE já falou o clipe local na hora.
+- Testes do hub: **35** (4 novos em `TestJevFastLayer`, com cliente falso; a suíte não chama o gateway).
+
 ## [0.1.1] — 2026-12-26
 
 ### Corrigido

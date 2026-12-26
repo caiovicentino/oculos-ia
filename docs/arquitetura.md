@@ -90,6 +90,7 @@ Quando o fallback dispara e depois a resposta do agente chega para o mesmo `even
 - **PARE confirmado fala na hora** pelo clipe local (prioridade 3, interrompe qualquer áudio) e o agente é chamado **uma vez por encontro** apenas para complementar com o contexto visual (ex.: "É uma parede branca bem à frente."). A resposta do agente tem o "Pare!" inicial removido (se necessário, o complemento é resintetizado pelo TTS local) e é descartada se o obstáculo já saiu do PARE ou se passou de 30 s.
 - **Obstáculo parado não tagarela:** depois do aviso imediato, no máximo 2 lembretes espaçados 4 s; só volta a falar antes disso se ficar ≥ 10 cm mais perto. O encontro termina após 2 s fora de PARE (aí um novo PARE fala e chama o agente de novo).
 - **FALHA** fala o clipe local na hora e não chama o agente (não há foto a descrever).
+- **Camada rápida Jev (opcional):** com uma chave do Vercel AI Gateway configurada, PARE e AVISO não chamam a LLM: a foto vai para o modelo de decisão `typesafe-ai/jev-1.16.0` (~1–1,6 s), que devolve o tipo de obstáculo e o risco; o hub fala a frase curta pelo TTS local (ex.: "É uma parede logo à frente.") e cai no clipe genérico se a classificação for incerta/erro. OLHAR e VOZ continuam com o agente. Detalhes em `voz-e-agente.md`.
 
 ### AVISO sem repetição
 

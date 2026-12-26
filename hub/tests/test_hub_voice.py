@@ -16,12 +16,15 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 import relay  # noqa: E402
+
+os.environ["OCULOS_JEV"] = "0"  # testes nunca chamam o gateway de verdade; o teste do Jev injeta um cliente falso
 
 SAMPLE_WAV = os.path.join(ROOT, "voice", "voz_falhou.wav")
 
@@ -913,6 +916,100 @@ class TestPareLocalImmediateAndNatural(unittest.TestCase):
             hub.agent_say({"event_id": eid + "-x", "zone": "PARE", "text": "Pare! Outra coisa."})
             with self.assertRaises(queue.Empty):
                 q.get(timeout=0.3)
+
+
+class TestJevFastLayer(unittest.TestCase):
+    """Camada rápida Jev: PARE/AVISO saem pelo Jev + TTS local (~1 s), sem chamar a LLM; falha/incerteza cai no clipe local."""
+
+    FAKE = {"ok": True, "model": "fake/jev", "ms": 250, "cost": "0.00002", "tem_obstaculo": 0.92, "tipo": "parede",
+            "tipo_conf": 0.80, "risco": "pare", "risco_conf": 0.9}
+
+    def make_hub(self, d):
+        hub = relay.Hub(d, trigger=False, mac_voice=False, rotate=0, enhance=False, use_parakeet=False,
+                        use_local_tts=False, agent_voice=True)
+        calls = []
+
+        def fake_fire(ev, snapshot=None):
+            calls.append({"ev": dict(ev), "snapshot": snapshot})
+            return {"ok": True, "dry_run": True}
+
+        hub.fire = fake_fire
+        return hub, calls
+
+    def test_phrase_mapping_and_confidence_gate(self):
+        r = dict(self.FAKE)
+        self.assertEqual(relay.jev_phrase_for_zone("PARE", r)[0], "É uma parede logo à frente.")
+        self.assertEqual(relay.jev_phrase_for_zone("AVISO", dict(r, tipo="movel"))[0], "Atenção: tem um móvel à frente.")
+        self.assertIsNone(relay.jev_phrase_for_zone("PARE", dict(r, tem_obstaculo=0.2))[0])
+        self.assertIsNone(relay.jev_phrase_for_zone("PARE", dict(r, tipo="vazio"))[0])
+        self.assertIsNone(relay.jev_phrase_for_zone("PARE", dict(r, tipo_conf=0.2))[0])
+
+    def test_pare_with_jev_skips_cloud_and_speaks_short_complement(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            hub.jev = types.SimpleNamespace(model="fake/jev")
+            q = hub.voice.subscribe("page-teste")
+            old = relay.classify_glasses
+            relay.classify_glasses = lambda client, state, path: dict(self.FAKE)
+            try:
+                hub.handle_event({"zone": "PARE", "distance_cm": 39.0}, allow_snapshot_request=False)
+                for _ in range(relay.PARE_CONFIRM_FRAMES):
+                    hub._track_zone_telemetry({"zone": "PARE", "med": "39"})
+                first = q.get(timeout=1)
+                self.assertEqual((first["zone"], first["clip"]), ("PARE", "/voice/pare.wav"))
+                self.assertEqual(calls, [], "com Jev, PARE não chama a nuvem")
+                self.assertNotIn("PARE", [v.get("zone") for v in hub.pending_agent.values()])
+                hub._jev_decide({"zone": "PARE", "distance_cm": 39.0, "event_id": "jev-teste"}, "/tmp/inexistente.jpg")
+                # enquanto o clipe de PARE toca (prioridade 3), o complemento "VOZ" (prioridade 2) espera a vez
+                d = hub.voice.pending_deferred()
+                self.assertIsNotNone(d)
+                self.assertEqual((d["alert"]["zone"], d["alert"]["text"]), ("VOZ", "É uma parede logo à frente."))
+                cur = hub.voice._active
+                cur["until"] = time.time() - 0.01
+                hub.voice._finish(cur["token"])
+                comp = q.get(timeout=1)
+                self.assertEqual((comp["zone"], comp["text"], comp["jev"]), ("VOZ", "É uma parede logo à frente.", True))
+            finally:
+                relay.classify_glasses = old
+
+    def test_aviso_with_jev_uses_fast_layer_not_cloud(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            hub.jev = types.SimpleNamespace(model="fake/jev")
+            with open(os.path.join(d, "latest.jpg"), "wb") as f:
+                f.write(b"\xff\xd8fake")
+            q = hub.voice.subscribe("page-teste")
+            old = relay.classify_glasses
+            relay.classify_glasses = lambda client, state, path: dict(self.FAKE)
+            try:
+                hub.handle_event({"zone": "AVISO", "distance_cm": 135.0}, allow_snapshot_request=False)
+                a = q.get(timeout=2)
+                self.assertEqual((a["zone"], a["text"]), ("AVISO", "Atenção: parece uma parede à frente."))
+                self.assertTrue(a.get("jev"))
+                self.assertEqual(calls, [], "com Jev, AVISO não chama a nuvem")
+            finally:
+                relay.classify_glasses = old
+
+    def test_jev_error_on_aviso_falls_back_to_local_clip(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            hub.jev = types.SimpleNamespace(model="fake/jev")
+            with open(os.path.join(d, "latest.jpg"), "wb") as f:
+                f.write(b"\xff\xd8fake")
+            q = hub.voice.subscribe("page-teste")
+            old = relay.classify_glasses
+
+            def boom(*a, **k):
+                raise RuntimeError("gateway fora")
+
+            relay.classify_glasses = boom
+            try:
+                hub.handle_event({"zone": "AVISO", "distance_cm": 135.0}, allow_snapshot_request=False)
+                a = q.get(timeout=2)
+                self.assertEqual((a["zone"], a["clip"], bool(a.get("fallback"))), ("AVISO", "/voice/aviso.wav", True))
+                self.assertEqual(calls, [])
+            finally:
+                relay.classify_glasses = old
 
 
 if __name__ == "__main__":
