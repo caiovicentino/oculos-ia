@@ -55,22 +55,23 @@ GLASSES_QUESTIONS = [
 ]
 
 # Frases curtas faladas pelo TTS local (sem nuvem de linguagem). Chave = zona + tipo do Jev.
+# Linguagem deliberadamente probabilística ("parece") porque o Jev é um classificador rápido e pode errar o tipo.
 PHRASES = {
     "PARE": {
-        "parede": "É uma parede logo à frente.",
-        "movel": "Tem um móvel logo à frente.",
-        "pessoa": "Tem uma pessoa logo à frente.",
+        "parede": "Parece uma parede logo à frente.",
+        "movel": "Parece um móvel logo à frente.",
+        "pessoa": "Parece uma pessoa logo à frente.",
         "degrau_buraco": "Cuidado: parece um degrau ou buraco logo à frente.",
-        "objeto": "Tem um objeto no caminho.",
-        "veiculo": "Tem um veículo à frente.",
+        "objeto": "Parece um objeto no caminho.",
+        "veiculo": "Parece um veículo à frente.",
     },
     "AVISO": {
-        "parede": "Atenção: parece uma parede à frente.",
-        "movel": "Atenção: tem um móvel à frente.",
-        "pessoa": "Atenção: tem uma pessoa à frente.",
-        "degrau_buraco": "Atenção: parece haver um degrau ou buraco à frente.",
-        "objeto": "Atenção: tem um objeto no caminho.",
-        "veiculo": "Atenção: tem um veículo à frente.",
+        "parede": "Atenção: parece uma parede à frente",
+        "movel": "Atenção: parece um móvel à frente",
+        "pessoa": "Atenção: parece uma pessoa à frente",
+        "degrau_buraco": "Atenção: parece haver um degrau ou buraco à frente",
+        "objeto": "Atenção: parece um objeto no caminho",
+        "veiculo": "Atenção: parece um veículo à frente",
     },
 }
 
@@ -233,8 +234,16 @@ def phrase_for_zone(zone, result, distance_cm=None, min_obstacle=0.55, min_type_
     if result.get("tipo_conf", 0.0) < min_type_conf:
         return None, "baixa confiança no tipo %s (%.2f)" % (tipo, result.get("tipo_conf", 0.0))
     phrase = PHRASES[zone][tipo]
+    d_used = None
     if zone == "AVISO":
-        d = dist_ptbr(distance_cm)
-        if d:
-            phrase = phrase[:-1] + (", a mais ou menos %s." % d)
-    return phrase, "tipo=%s conf=%.2f%s" % (tipo, result.get("tipo_conf", 0.0), (" dist=%s" % dist_ptbr(distance_cm)) if zone == "AVISO" and dist_ptbr(distance_cm) else "")
+        # AVISO é o aviso principal quando o Jev está ativo: inclui a distância do sonar, arredondada a 5 cm
+        # (o HC-SR04 erra alguns cm; precisão de centímetro inteiro seria falsa).
+        raw = dist_ptbr(distance_cm)
+        if raw:
+            d_used = dist_ptbr(int(round(float(distance_cm) / 5.0)) * 5)
+            phrase = phrase + ", a mais ou menos %s." % d_used
+        else:
+            phrase = phrase + "."
+    else:
+        phrase = phrase + "." if not phrase.endswith(".") else phrase
+    return phrase, "tipo=%s conf=%.2f%s" % (tipo, result.get("tipo_conf", 0.0), (" dist=%s" % d_used) if d_used else "")

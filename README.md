@@ -55,7 +55,7 @@ Resumo (pinagem completa e montagem em [`docs/hardware.md`](docs/hardware.md)):
 
 ```bash
 cd hub
-python3 -m unittest discover -s tests -v      # 38 testes (37 rodam com ffmpeg no PATH; 1 opcional do Parakeet)
+python3 -m unittest discover -s tests -v      # 43 testes (42 rodam com ffmpeg no PATH; 1 opcional do Parakeet)
 python3 relay.py --no-trigger --simulate '{"test":true,"zone":"PARE","distance_cm":38}'
 ```
 
@@ -88,7 +88,7 @@ Contrato, payloads de cada zona e configuração de reconhecimento/síntese: [`d
 | HC-SR04 na ESP32-S3 | bancada: LIVRE em sala aberta (312–367 cm), AVISO no teto (~129 cm), PARE com a mão (38→23 cm); transições estáveis a ~17 Hz |
 | Câmera na ESP32-S3 (OV5640 via config OV2640) | JPEG 800×600 (~20–50 KB) pela USB; pinagem dos clones N16R8 confirmada |
 | Pipeline ponta a ponta | eventos → foto → agente → áudio tocado no Mac e no celular; latência real do agente ~15–25 s (depende do serviço) |
-| Hub | `hub/tests/test_hub_voice.py`: **38 testes** — rotação/melhoria da foto, VAD + transcrição (fakes), comandos locais, fallback, escuta contínua, arbitragem de prioridade do áudio, AVISO sem repetição, exclusividade de saída |
+| Hub | `hub/tests/test_hub_voice.py`: **43 testes** — rotação/melhoria da foto, VAD + transcrição (fakes), comandos locais, fallback, escuta contínua, arbitragem de prioridade do áudio, AVISO sem repetição, exclusividade de saída |
 
 ## Limitações conhecidas (honestas)
 

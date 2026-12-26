@@ -56,17 +56,29 @@ python3 -m unittest discover -s tests -v
 | `GLASSES_VOICE_INPUT` | input device (CoreAudio) | `default` |
 | `GLASSES_ASR_GAIN_DB` | digital gain before the recognizer | `18` |
 | `GLASSES_VISION_BIN` | compiled `vision_check` binary | `tools/vision_check` |
+| `OCULOS_MODE` | initial mode: `andando` (automatic sonar alerts) or `parado` (seated work: sonar stays quiet; OLHAR/VOZ keep working) | `andando` |
 | `OCULOS_JEV` | `0` disables the Jev fast layer | on when a key exists |
 | `OCULOS_JEV_KEY` / `OCULOS_JEV_KEY_FILE` | Vercel AI Gateway key (or file containing it) — takes precedence over `AI_GATEWAY_API_KEY` | — |
 | `VERCEL_AI_GATEWAY_KEY_FILE` / `AI_GATEWAY_API_KEY` | alternatives for the same gateway key | — |
 | `OCULOS_JEV_MODEL` | decision model (must support vision) | `typesafe-ai/jev-1.16.0` |
 | `OCULOS_JEV_URL` | gateway endpoint | `https://ai-gateway.vercel.sh/v1/decisions` |
 
+## Usage modes: walking vs seated
+
+| | **andando** (walking, default) | **parado** (seated work/study) |
+|---|---|---|
+| Automatic sonar alerts (PARE/AVISO/FALHA) | **on** — immediate local PARE; AVISO via Jev/agent with distance | **off** — desk, monitor and chair neither interrupt nor spend quota |
+| "Olhar agora" / "o que tem na minha frente?" | full description by the agent (LLM) | **same — this is the main environment-description mode** |
+| Spoken questions (VOZ) | answered by the agent | answered by the agent |
+| "Qual é a distância?" command | speaks the current valid distance | same |
+
+Switching: voice (**"modo parado"**, **"estou sentado"**, **"modo andando"**, **"vamos andar"**), the **🚶 Andando / 🪑 Parado** buttons on `/phone`, `POST /mode {"mode":"andando"|"parado"}` or `--mode` at startup. Switching resets the sonar states (the next PARE/AVISO starts clean).
+
 ## Jev fast layer (optional, recommended)
 
 With a **Vercel AI Gateway** key configured (`OCULOS_JEV_KEY_FILE` pointing to a private file holding the key, or `AI_GATEWAY_API_KEY`), the hub uses the **Jev** decision model (`typesafe-ai/jev-1.16.0`, vision-capable) to classify the scene in ~1–1.6 s and answer **PARE** and **AVISO** alerts without calling the LLM:
 
-- Confirmed PARE → immediate local clip `voice/pare.wav` (priority 3) + the photo goes to Jev, which returns `parede` / `movel` / `pessoa` / `degrau_buraco` / `objeto` / `veiculo` / `vazio` and probabilities; if `tem_obstaculo ≥ 0.55` and type confidence ≥ 0.40, the hub speaks the short sentence through local TTS (e.g. "É uma parede logo à frente.") right after the clip, without repeating "Pare!".
+- Confirmed PARE → immediate local clip `voice/pare.wav` (priority 3) + the photo goes to Jev, which returns `parede` / `movel` / `pessoa` / `degrau_buraco` / `objeto` / `veiculo` / `vazio` and probabilities; if `tem_obstaculo ≥ 0.55` and type confidence ≥ 0.40, the hub speaks the short sentence through local TTS (e.g. "Parece uma parede logo à frente.") right after the clip, without repeating "Pare!". PARE is confirmed by 3 telemetry frames (~180 ms) or by 1 frame already at ≥ 20 cm (a real obstacle with an unstable echo is not lost); 3–12 cm table spikes remain ignored.
 - AVISO → Jev classifies the photo and the hub speaks **with the sonar distance**: "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros." (or furniture/person/…); if Jev is uncertain, errors or there is no photo, the generic clip `voice/aviso.wav` plays.
 - **The LLM/agent remains responsible for OLHAR and VOZ** (full description, reading, conversation). FALHA never calls the cloud.
 - Without a key (or with `--no-jev` / `OCULOS_JEV=0`), behaviour is as before: PARE/AVISO call the agent bridge.
@@ -103,6 +115,7 @@ python3 relay.py --simulate '{"test":true,"zone":"PARE","distance_cm":38}'   # i
 | `--no-enhance` | do not apply brightness/contrast/gamma enhancement |
 | `--vision-gate` | experimental: AVISO only speaks if Apple Vision confirms the scene |
 | `--no-jev` | do not use Jev even with a key configured |
+| `--mode {andando,parado}` | initial mode (default `andando`); switch live by voice ("modo parado"/"modo andando"), the `/phone` button or `POST /mode` |
 | `--voice-input` | microphone input device |
 | `--no-parakeet` | use only whisper.cpp as recognizer |
 | `--whisper-model` | path to `ggml-small.bin` |
@@ -133,7 +146,7 @@ cd hub
 python3 -m unittest discover -s tests -v
 ```
 
-- **38 tests**: 37 always run (they need `ffmpeg` to generate a synthetic JPEG; without ffmpeg the 3 rotation tests are skipped) and 1 is optional with the real Parakeet. Result on the bench: `OK (skipped=1)` without the models; with `SHERPA_ONNX_ADDON`, `PARAKEET_MODEL_DIR` and `OCULOS_TEST_VOICE_WAV` pointing to a 16 kHz mono WAV of pt-BR speech, the 25th passes too.
+- **43 tests**: 42 always run (they need `ffmpeg` to generate a synthetic JPEG; without ffmpeg the 3 rotation tests are skipped) and 1 is optional with the real Parakeet. Result on the bench: `OK (skipped=1)` without the models; with `SHERPA_ONNX_ADDON`, `PARAKEET_MODEL_DIR` and `OCULOS_TEST_VOICE_WAV` pointing to a 16 kHz mono WAV of pt-BR speech, the 25th passes too.
 - The test uses a synthetic JPEG (ffmpeg test bars) and the WAVs in `voice/`; no real user photo or recording enters the repository.
 - Jev tests use a fake client (`OCULOS_JEV=0` in the test module); no real gateway call is made by the suite. To test for real, run `python3 tools/jev_check.py photo.jpg --zone PARE --dist 40` with the `OCULOS_JEV_KEY_FILE` variable pointing to the private key file.
 

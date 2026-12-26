@@ -4,6 +4,20 @@
 
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no padrão AAAA-MM-DD.
 
+## [0.3.0] — 2026-12-26
+
+### Adicionado
+
+- **Modos de uso `andando` × `parado`:** em `parado` (trabalho/estudo sentado) o sonar não fala nem chama nuvem sozinho (mesa, monitor e cadeira são obstáculos esperados); "Olhar agora" / "o que tem na minha frente?" continua descrevendo o ambiente pelo agente (LLM) e perguntas por voz seguem funcionando. Troca por voz ("modo parado", "estou sentado", "modo andando", "vamos andar"), botões 🚶/🪑 na página `/phone`, `POST /mode` ou `--mode`/`OCULOS_MODE` (padrão `andando`). Trocar de modo zera os estados do sonar.
+- **Rotina OLHAR:** o agente passa a descrever o ambiente em 1–2 frases (objetos principais, posição relativa, o que está mais próximo) em vez de só uma frase genérica.
+
+### Corrigido
+
+- **PARE com eco instável:** confirma com 3 quadros de telemetria (~180 ms) **ou 1 quadro já a ≥ 20 cm**; um obstáculo real a ~50 cm com eco sumindo não é mais descartado como transitório (picos de mesa 3–12 cm continuam ignorados). A distância falada é a mediana das leituras da janela.
+- **Distância mais estável e honesta:** no AVISO a distância é a mediana da telemetria válida dos últimos 0,9 s (incluindo o EVENT) e arredondada a 5 cm na fala ("a mais ou menos 1 metro e 45 centímetros"); intervalo mínimo de 8 s entre AVISOs automáticos evita tagarelice com eco oscilante.
+- **Frases do Jev mais cautelosas:** "Parece um móvel/pessoa/objeto à frente" em vez de afirmar o tipo; o Jev não repete a distância no PARE.
+- Testes do hub: **43** (5 novos em `TestModesAndStableDistance`).
+
 ## [0.2.1] — 2026-12-26
 
 ### Corrigido

@@ -55,7 +55,7 @@ Summary (full pinout and assembly in [`docs/en/hardware.md`](docs/en/hardware.md
 
 ```bash
 cd hub
-python3 -m unittest discover -s tests -v      # 38 tests (37 run with ffmpeg in PATH; 1 optional Parakeet test)
+python3 -m unittest discover -s tests -v      # 43 tests (42 run with ffmpeg in PATH; 1 optional Parakeet test)
 python3 relay.py --no-trigger --simulate '{"test":true,"zone":"PARE","distance_cm":38}'
 ```
 
@@ -88,7 +88,7 @@ Contract, per-zone payloads and recognition/synthesis setup: [`docs/en/voice-and
 | HC-SR04 on ESP32-S3 | bench: LIVRE in an open room (312–367 cm), AVISO at the ceiling (~129 cm), PARE with a hand (38→23 cm); stable transitions at ~17 Hz |
 | Camera on ESP32-S3 (OV5640 via OV2640 config) | JPEG 800×600 (~20–50 KB) over USB; N16R8 clone pinout confirmed |
 | End-to-end pipeline | events → photo → agent → audio played on the computer and on the phone; real agent latency ~15–25 s (depends on the service) |
-| Hub | `hub/tests/test_hub_voice.py`: **38 tests** — photo rotation/enhancement, VAD + transcription (fakes), local commands, fallback, always-on listening, audio priority arbitration, AVISO anti-repeat, single-output exclusivity |
+| Hub | `hub/tests/test_hub_voice.py`: **43 tests** — photo rotation/enhancement, VAD + transcription (fakes), local commands, fallback, always-on listening, audio priority arbitration, AVISO anti-repeat, single-output exclusivity |
 
 ## Known limitations (honest)
 

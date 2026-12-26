@@ -93,6 +93,9 @@ PARE_REPEAT_SECONDS = 4.0     # espaçamento mínimo entre lembretes do mesmo PA
 PARE_MAX_REPEATS = 2          # no máximo 2 lembretes extras; depois só volta a falar se ficar ≥10 cm mais perto
 PARE_CLOSER_CM = 10.0
 PARE_AGENT_MAX_AGE = 30.0     # resposta do agente para PARE só toca se for do obstáculo atual e recente
+PARE_FAR_CONFIRM_CM = 20.0     # PARE ≥20 cm é obstáculo real (não eco de mesa 3–12 cm): confirma com 1 quadro TEL
+AVISO_MIN_GAP = 8.0            # intervalo mínimo entre AVISOs automáticos (eco oscilando não pode tagarelar)
+DIST_SMOOTH_WINDOW = 0.9       # mediana da telemetria recente da mesma zona para falar a distância
 AGENT_FALLBACK_DELAY = {"PARE": 6.0, "FALHA": 8.0, "AVISO": 10.0, "OLHAR": 35.0, "VOZ": 45.0}  # PARE/FALHA não usam mais o timer (falam na hora)
 
 VOICE_PHOTO_WAIT = 2.0  # em VOZ: espera a foto fresca da câmera por no máximo isso; depois responde sem foto
@@ -155,6 +158,10 @@ def match_voice_command(text):
         return None
     if re.search(r"\b(silencio|fica quieto|fique quieto|calar a boca|cala a boca|cala boca|para de falar|pare de falar|pode parar de falar|chega de falar|para com isso|desliga o som|desligue o som|muta o som|fica mudo|fique mudo)\b", s):
         return "silenciar"
+    if re.search(r"\b(modo (parado|sentado|trabalho|mesa|estudo|pausa)|estou (sentado|parado|trabalhando|estudando)|pausar (os )?avisos|para de avisar|desliga os avisos|desligar os avisos)\b", s):
+        return "modo_parado"
+    if re.search(r"\b(modo (andando|locomocao|caminhando|rua|normal|ativo)|estou (andando|caminhando|em movimento)|vamos (andar|caminhar)|ligar (os )?avisos|liga os avisos)\b", s):
+        return "modo_andando"
     if re.search(r"\b(ta ouvindo|esta ouvindo|to ouvindo|ta me ouvindo|esta me ouvindo|to me ouvindo|voce ta me ouvindo|voce esta me ouvindo|consegue me ouvir|consegue ouvir|consegue ouvir me|me ouve|me escuta|tá escutando|ta escutando|esta escutando|to escutando|teste de voz|testando o microfone|microfone funcionando|ta funcionando|me ouviu|voce me ouve)\b", s):
         return "ping"
     if s in {"ajuda", "me ajuda", "me ajude", "help"} or re.search(r"\b(o que voce pode fazer|o que voce sabe fazer|quais sao os comandos|quais os comandos|quais comandos|comandos de voz|como voce funciona)\b", s):
@@ -1201,6 +1208,7 @@ button.on{background:#da3633}button:disabled{opacity:.5}.zone{font-size:52px;fon
 .hint{font-size:14px;opacity:.65;margin-top:18px}#voice{font-size:16px;opacity:.95;min-height:24px;margin-top:14px;color:#8b949e}#log{margin-top:16px;font-size:13px;opacity:.75;text-align:left;max-height:220px;overflow:auto}</style></head><body>
 <div class="card"><h1>👓 Óculos IA — voz</h1><p>No iPhone: conecte o Bluetooth, abra esta página no Safari, aumente o volume e toque em <b>Ligar voz</b>. O celular precisa estar na mesma rede Wi-Fi do Mac.</p>
 <button id="go">Ligar voz</button> <button id="look" style="background:#1f6feb">👁 Olhar agora</button><br>
+<button id="mWalk" style="background:#1f6feb;font-size:16px;padding:10px 16px;margin-top:8px">🚶 Andando</button> <button id="mSit" style="background:#484f58;font-size:16px;padding:10px 16px;margin-top:8px">🪑 Parado</button><br>
 <button id="mic" disabled style="background:#6e7681;font-size:17px;padding:12px 20px">🎙 Microfone (Mac): desligado</button>
 <div id="voice">Voz desligada. Toque em Ligar voz para conversar por voz.</div><div class="zone" id="zone">—</div><div class="dist" id="dist"></div>
 <p class="hint">O microfone do Mac fica ouvindo o tempo todo: fale quando quiser. Comandos rápidos: <b>“Olhar agora”</b>, <b>“Qual é a distância?”</b>, <b>“Repetir”</b>, <b>“Que horas são?”</b>, <b>“Silêncio”</b>, <b>“Ajuda”</b>. Qualquer outra pergunta vai para o Builder. O som sai pelo alto-falante ou Bluetooth do iPhone (a página ativa toca; o Mac fica mudo para não dobrar a voz). Mantenha a tela acesa.</p><div id="log"></div></div>
@@ -1218,10 +1226,14 @@ btn.onclick=function(){ if(es){ try{ es.close(); }catch(e){} es=null; btn.textCo
  if(!player){ player=new Audio(); player.setAttribute('playsinline',''); } try{ player.src='/voice/reconectado.wav'; var up=player.play(); if(up && up.catch){ up.catch(function(){}); } }catch(e){}
  es=new EventSource('/events-stream?cid='+encodeURIComponent(cid)); btn.textContent='Voz ligada (toque para pausar)'; btn.className='on'; warned=false; micBtn.disabled=false; voiceEl.textContent='🎙 Abrindo o microfone do Mac…'; voiceEl.style.color='#79c0ff';
  es.onopen=function(){ micBtn.disabled=false; };
- es.onmessage=function(ev){ var a; try{ a=JSON.parse(ev.data); }catch(e){ return; } if(a.type==='voice_state'){ onVoice(a); return; } if(a.type==='cmd'){ if(a.action==='stop_audio' && (!a.target || a.target===cid)){ if(player){ try{ player.pause(); player.currentTime=0; }catch(e){} } try{ speechSynthesis.cancel(); }catch(e){} } return; } if(!a.zone){ return; } warned=false; zoneEl.textContent=a.zone; distEl.textContent=a.distance_cm ? (Math.round(a.distance_cm)+' cm') : ''; zoneEl.style.color = (a.zone==='PARE') ? '#ff6b6b' : ((a.zone==='AVISO') ? '#f2cc60' : ((a.zone==='FALHA'||a.zone==='SEM_SINAL') ? '#ff9f43' : ((a.zone==='VOZ') ? '#79c0ff' : '#7ee787'))); if(!a.target || a.target===cid){ playAlert(a); if(a.text){ addLog((a.zone==='VOZ'?'🤖 ':'')+a.zone+' — '+a.text); } } };
+ es.onmessage=function(ev){ var a; try{ a=JSON.parse(ev.data); }catch(e){ return; } if(a.type==='mode'){ setModeUI(a.mode); addLog('Modo: '+(a.mode==='parado'?'parado (sem avisos automáticos)':'andando')); return; } if(a.type==='voice_state'){ onVoice(a); return; } if(a.type==='cmd'){ if(a.action==='stop_audio' && (!a.target || a.target===cid)){ if(player){ try{ player.pause(); player.currentTime=0; }catch(e){} } try{ speechSynthesis.cancel(); }catch(e){} } return; } if(!a.zone){ return; } warned=false; zoneEl.textContent=a.zone; distEl.textContent=a.distance_cm ? (Math.round(a.distance_cm)+' cm') : ''; zoneEl.style.color = (a.zone==='PARE') ? '#ff6b6b' : ((a.zone==='AVISO') ? '#f2cc60' : ((a.zone==='FALHA'||a.zone==='SEM_SINAL') ? '#ff9f43' : ((a.zone==='VOZ') ? '#79c0ff' : '#7ee787'))); if(!a.target || a.target===cid){ playAlert(a); if(a.text){ addLog((a.zone==='VOZ'?'🤖 ':'')+a.zone+' — '+a.text); } } };
  es.onerror=function(){ logEl.textContent='Conexão caiu; o navegador tenta reconectar…'; zoneEl.textContent='SEM SINAL'; zoneEl.style.color='#ff9f43'; micBtn.disabled=true; if(!warned){ warned=true; playAlert({clip:'/voice/sem_sinal.wav', text:'Atenção! Sem conexão com o sensor.'}); } };
 };
 micBtn.onclick=function(){ if(!es) return; var want=!micOn; micBtn.disabled=true; fetch('/voice/listen',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:want})}).then(function(r){return r.json();}).then(function(j){ micBtn.disabled=false; if(j && j.state){ setMicUI(j.state,j.error); } }).catch(function(){ micBtn.disabled=false; }); };
+function setModeUI(m){ var w=document.getElementById('mWalk'), s=document.getElementById('mSit'); if(!w||!s) return; w.style.background=(m==='andando')?'#1f6feb':'#484f58'; s.style.background=(m==='parado')?'#1f6feb':'#484f58'; }
+function postMode(m){ fetch('/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:m})}).then(function(r){return r.json();}).then(function(j){ if(j&&j.ok){ setModeUI(j.mode); addLog('Modo: '+(j.mode==='parado'?'parado (sem avisos automáticos)':'andando (avisos ligados)')); } }).catch(function(){}); }
+var mw=document.getElementById('mWalk'), mst=document.getElementById('mSit'); if(mw){ mw.onclick=function(){ postMode('andando'); }; } if(mst){ mst.onclick=function(){ postMode('parado'); }; }
+fetch('/status').then(function(r){return r.json();}).then(function(j){ if(j&&j.mode){ setModeUI(j.mode); } }).catch(function(){});
 var lookBtn=document.getElementById('look'); lookBtn.onclick=function(){ lookBtn.disabled=true; fetch('/look',{method:'POST'}).then(function(r){return r.json();}).then(function(j){ if(!j.ok){ addLog('👁 Olhar: '+(j.error||'falhou')); } else { addLog('👁 Olhar agora: foto pedida ('+j.event_id+')…'); } }).catch(function(e){ addLog('👁 Olhar falhou: '+e); }).finally(function(){ setTimeout(function(){ lookBtn.disabled=false; },1500); }); };
 try{ if(navigator.wakeLock){ document.addEventListener('click',function(){ navigator.wakeLock.request('screen').catch(function(){}); },{once:true}); } }catch(e){}
 </script></body></html>"""
@@ -1230,7 +1242,7 @@ try{ if(navigator.wakeLock){ document.addEventListener('click',function(){ navig
 class Hub:
     def __init__(self, out_dir, trigger=True, zones=None, cooldown_scale=1.0, mac_voice=True, vision_gate=False, agent_voice=False,
                  rotate=180, enhance=True, voice_input=VOICE_INPUT, whisper_model=WHISPER_MODEL, whisper_bin=WHISPER_BIN, sox_bin=SOX_BIN,
-                 use_parakeet=True, use_local_tts=True, voice_always=False, use_jev=True):
+                 use_parakeet=True, use_local_tts=True, voice_always=False, use_jev=True, mode=None):
         self.out = out_dir
         os.makedirs(out_dir, exist_ok=True)
         self.vision_gate = vision_gate
@@ -1238,6 +1250,11 @@ class Hub:
         self.rotate = rotate
         self.enhance = enhance
         self.voice_always = voice_always  # escuta contínua desde o boot (independe de página aberta); mic só para pelo botão/--voice-listener off
+        _m = (mode or os.environ.get("OCULOS_MODE") or "andando").strip().lower()
+        self.mode = _m if _m in ("andando", "parado") else "andando"  # andando: avisos automáticos; parado: só sob demanda (OLHAR/VOZ)
+        self._last_mode_skip_log = 0.0
+        self._last_aviso_t = 0.0
+        self._tel_hist = deque(maxlen=60)  # (t, zone, med) da telemetria recente, para distância suavizada
         self.agent_dir = os.path.join(out_dir, "agent_voice")
         os.makedirs(self.agent_dir, exist_ok=True)
         self.pending_agent = {}  # event_id -> {ev, zone, t} aguardando áudio gerado pelo agente
@@ -1262,6 +1279,7 @@ class Hub:
                       "rotate": rotate, "enhance": bool(enhance), "voice_clients": 0, "voice_always": bool(voice_always),
                       "voice": {"state": "off", "active": False, "input": voice_input, "ts": now_iso()}}
         self.state["jev"] = {"enabled": bool(self.jev), "model": (self.jev.model if self.jev else None)}
+        self.state["mode"] = self.mode
         self.last_trigger = {"zone": None, "t": 0.0}
         self.pending = None  # evento esperando a foto
         self._aviso_announced = None  # {"cm","t","event_id"} do último AVISO que chamou o agente (anti-repetição)
@@ -1342,6 +1360,49 @@ class Hub:
         if listener.active:
             listener._set_state("listening")
 
+    def set_mode(self, mode):
+        """Troca o modo de uso: 'andando' (avisos automáticos PARE/AVISO/FALHA) ou 'parado' (trabalho sentado:
+        o sonar não fala sozinho; OLHAR/VOZ continuam). Reseta estados do sonar para o próximo modo começar limpo."""
+        mode = (mode or "").strip().lower()
+        if mode not in ("andando", "parado"):
+            return {"ok": False, "error": "modo inválido (use 'andando' ou 'parado')"}
+        old = self.mode
+        self.mode = mode
+        with self.lock:
+            self.state["mode"] = mode
+            self._pending_pare = None
+            self._pare_state = None
+            self._pare_clear_since = None
+            self._aviso_announced = None
+            self._livre_since = None
+            self._last_aviso_t = 0.0
+            self.last_trigger = {"zone": None, "t": 0.0}
+        if old != mode:
+            self.log("MODO alterado: %s → %s%s" % (old, mode, " (avisos automáticos do sonar DESLIGADOS; OLHAR/VOZ continuam)" if mode == "parado" else " (avisos PARE/AVISO/FALHA ligados)"))
+        self.voice.broadcast({"type": "mode", "mode": mode, "ts": now_iso()})
+        return {"ok": True, "mode": mode, "old": old}
+
+    def _smoothed_cm(self, zone, fallback=None, window=None):
+        """Mediana da telemetria válida recente da mesma zona (para falar distância estável, sem picos de eco)."""
+        window = DIST_SMOOTH_WINDOW if window is None else window
+        now = time.time()
+        with self.lock:
+            hist = list(self._tel_hist)
+        vals = []
+        for t, z, med in hist:
+            if z == zone and (now - t) <= window:
+                cm = self._sanitize_cm(med)
+                if cm is not None:
+                    vals.append(cm)
+        fb = self._sanitize_cm(fallback)
+        if fb is not None:
+            vals.append(fb)  # a leitura do EVENT entra na mediana (não domina sozinha um pico isolado)
+        if vals:
+            vals.sort()
+            n = len(vals)
+            return vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
+        return None
+
     @staticmethod
     def _sanitize_cm(value, lo=3.0, hi=400.0):
         """Distância confiável do HC-SR04: número entre lo e hi cm (descarta ruído 0,0–0,2 cm, '-', NaN)."""
@@ -1369,6 +1430,14 @@ class Hub:
             return True
         if intent == "ping":
             self.local_say("Tô ouvindo, sim. Pode falar.", intent=intent)
+            return True
+        if intent == "modo_parado":
+            self.set_mode("parado")
+            self.local_say("Modo parado. Não aviso obstáculos sozinho; peça olhar agora para eu descrever o ambiente.", intent=intent)
+            return True
+        if intent == "modo_andando":
+            self.set_mode("andando")
+            self.local_say("Modo andando. Avisos de obstáculo ligados.", intent=intent)
             return True
         if intent == "ajuda":
             self.local_say("Você pode dizer: olhar agora; qual é a distância; repetir; que horas são; silêncio; ou fazer uma pergunta. Estou ouvindo.", intent=intent)
@@ -1508,12 +1577,15 @@ class Hub:
             return  # eco curto espúrio (crosstalk), não é obstáculo: não quebra um LIVRE contínuo
         confirmed = None
         with self.lock:
+            if zone in ("PARE", "AVISO") and med is not None:
+                self._tel_hist.append((now, zone, med))
             pp = self._pending_pare
             if pp is not None and not pp["done"] and zone == "PARE" and (med is None or med < 60.0):
                 pp["frames"] += 1
                 if med is not None:
                     pp["last_cm"] = med
-                if pp["frames"] >= PARE_CONFIRM_FRAMES:
+                    pp.setdefault("cms", []).append(med)
+                if self._pare_should_confirm(pp):
                     pp["done"] = True
                     self._pending_pare = None
                     confirmed = pp
@@ -1562,6 +1634,13 @@ class Hub:
                 self.log("SELFTEST " + json.dumps(res))
             return
         now = time.time()
+        if self.mode == "parado" and zone in ("PARE", "AVISO", "FALHA"):
+            # Modo parado/trabalho: o sonar não interrompe sozinho (mesa, monitor, cadeira são obstáculos esperados).
+            # OLHAR/VOZ continuam; para voltar aos avisos automáticos, mude para o modo andando.
+            if now - self._last_mode_skip_log > 15.0:
+                self._last_mode_skip_log = now
+                self.log(f"modo parado: EVENT {zone} ignorado (sem aviso automático; peça 'olhar agora' ou mude para modo andando)")
+            return
         if zone == "PARE" and self.agent_voice:
             self._arm_pare_confirm(ev, d, now)
             return
@@ -1576,6 +1655,11 @@ class Hub:
         zone = ev.get("zone")
         d = ev.get("distance_cm")
         now = time.time() if now is None else now
+        if zone == "AVISO":
+            d_s = self._smoothed_cm("AVISO", d)
+            if d_s is not None:
+                d = d_s
+                ev["distance_cm"] = d_s
         with self.lock:
             lt = dict(self.last_trigger)
         same = lt["zone"] == zone
@@ -1590,8 +1674,17 @@ class Hub:
                     self.last_trigger = {"zone": zone, "t": now}  # reavalia só depois do cooldown (evita spam de log/eventos)
                 self.log(f"AVISO não chama o agente: {skip}")
                 return
+            with self.lock:
+                since = now - self._last_aviso_t
+            if since < AVISO_MIN_GAP:
+                with self.lock:
+                    self.last_trigger = {"zone": zone, "t": now}
+                self.log("AVISO recente há %.1f s: não repete agora (evita tagarelice com eco oscilando)" % since)
+                return
         with self.lock:
             self.last_trigger = {"zone": zone, "t": now}
+            if zone == "AVISO":
+                self._last_aviso_t = now
         ev["event_id"] = f"{int(time.time() * 1000)}-{zone}"
         if zone == "AVISO" and self.agent_voice:
             with self.lock:
@@ -1619,8 +1712,19 @@ class Hub:
                 self.fire(ev, snap if os.path.exists(snap) else None)
 
     # ---------- PARE/FALHA locais e imediatos (modo agente) ----------
+    @staticmethod
+    def _pare_should_confirm(pp):
+        """Confirma PARE com 3 quadros TEL (~180 ms) OU com 1 quadro já a ≥20 cm (obstáculo real; eco instável
+        não pode fazer o PARE sumir). Picos de mesa/fios (3–12 cm, 1–2 quadros) continuam sendo ignorados."""
+        if pp["frames"] >= PARE_CONFIRM_FRAMES:
+            return True
+        cms = list(pp.get("cms") or [])
+        if pp.get("cm") is not None and pp["cm"] >= PARE_MIN_CM:
+            cms.append(pp["cm"])
+        return bool(cms) and max(cms) >= PARE_FAR_CONFIRM_CM
+
     def _arm_pare_confirm(self, ev, d, now):
-        """PARE ≥ PARE_MIN_CM não fala nem chama o agente na hora: espera ~200 ms de persistência na telemetria."""
+        """PARE ≥ PARE_MIN_CM não fala nem chama o agente na hora: espera persistência (~60–180 ms) na telemetria."""
         cm = float(d) if isinstance(d, (int, float)) else None
         with self.lock:
             pp = self._pending_pare
@@ -1629,7 +1733,7 @@ class Hub:
                     pp["frames"] += 1  # segundo EVENT PARE na mesma janela reforça a confirmação
                 return
             token = object()
-            pp = {"ev": dict(ev), "cm": cm, "t": now, "frames": 0, "last_cm": cm, "done": False, "token": token}
+            pp = {"ev": dict(ev), "cm": cm, "t": now, "frames": 0, "last_cm": cm, "cms": [cm] if cm is not None else [], "done": False, "token": token}
             self._pending_pare = pp
         t = threading.Timer(PARE_CONFIRM_WINDOW, self._pare_confirm_timeout, args=(token,))
         t.daemon = True
@@ -1646,7 +1750,7 @@ class Hub:
                 if pp["done"]:
                     return  # já confirmado pela telemetria
                 self._pending_pare = None
-                if pp["frames"] >= PARE_CONFIRM_FRAMES:
+                if self._pare_should_confirm(pp):
                     pp["done"] = True
                     confirmed = pp
                 else:
@@ -1659,7 +1763,10 @@ class Hub:
 
     def _confirm_pare(self, pp):
         ev = dict(pp["ev"])
-        cm = pp.get("last_cm") if pp.get("last_cm") is not None else pp.get("cm")
+        # distância robusta: mediana das leituras PARE da janela (empate para o lado mais perto = conservador)
+        cms = sorted(c for c in (pp.get("cms") or []) if c is not None and c >= PARE_MIN_CM)
+        cm = cms[(len(cms) - 1) // 2] if cms else None
+        cm = self._sanitize_cm(cm)
         if cm is not None:
             ev["distance_cm"] = cm
         self.log("PARE confirmado (%.1f cm, %d leitura(s))" % (cm if cm is not None else -1.0, pp["frames"]))
@@ -2243,6 +2350,14 @@ class Hub:
                 elif self.path == "/look":
                     res = hub.look_now()
                     self._send(200 if res.get("ok") else 409, json.dumps(res, ensure_ascii=False).encode())
+                elif self.path == "/mode":
+                    try:
+                        payload = json.loads(body.decode("utf-8")) if body else {}
+                    except ValueError:
+                        self._send(400, b'{"error":"json invalido"}')
+                        return
+                    res = hub.set_mode(payload.get("mode"))
+                    self._send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False).encode())
                 elif self.path == "/voice/listen":
                     try:
                         payload = json.loads(body.decode("utf-8")) if body else {}
@@ -2291,12 +2406,13 @@ def main():
     ap.add_argument("--no-voice-always", action="store_true", help="microfone só liga com a página /phone em 'Ligar voz' (padrão: escuta contínua desde o boot)")
     ap.add_argument("--no-serial", action="store_true", help="não abre a porta serial: sobe só o HTTP (útil para demo/testes com POST /event e POST /say)")
     ap.add_argument("--no-jev", action="store_true", help="não usa o Jev (camada rápida via Vercel AI Gateway) mesmo com chave configurada")
+    ap.add_argument("--mode", choices=["andando", "parado"], default=None, help="modo inicial: andando (avisos automáticos do sonar) ou parado (trabalho sentado: sonar não fala sozinho; OLHAR/VOZ continuam)")
     ap.add_argument("--simulate", metavar="JSON", help="injeta um evento sintético e sai")
     a = ap.parse_args()
 
     hub = Hub(a.out_dir, trigger=not a.no_trigger, mac_voice=not a.no_voice_mac, vision_gate=a.vision_gate, agent_voice=a.agent_voice,
               rotate=a.rotate, enhance=not a.no_enhance, voice_input=a.voice_input, whisper_model=a.whisper_model,
-              use_parakeet=not a.no_parakeet, use_local_tts=not a.no_local_tts, voice_always=not a.no_voice_always, use_jev=not a.no_jev)
+              use_parakeet=not a.no_parakeet, use_local_tts=not a.no_local_tts, voice_always=not a.no_voice_always, use_jev=not a.no_jev, mode=a.mode)
     if a.simulate:
         hub.handle_event(json.loads(a.simulate), allow_snapshot_request=False)
         return 0

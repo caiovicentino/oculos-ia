@@ -687,12 +687,14 @@ class TestAvisoAntiRepeat(unittest.TestCase):
             self.assertEqual(calls[0]["ev"]["zone"], "AVISO")
             # depois do cooldown, mesmo obstáculo com ruído de ±5 cm → não chama o agente de novo
             hub.last_trigger["t"] -= 46
+            hub._last_aviso_t -= 46
             hub.handle_event({"zone": "AVISO", "distance_cm": 144.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 1)
             # lampejo de LIVRE (bem menor que AVISO_CLEAR_SECONDS) não rearma
             hub._track_zone_telemetry({"zone": "LIVRE", "med": "-"})
             hub._track_zone_telemetry({"zone": "AVISO", "med": "141"})
             hub.last_trigger["t"] -= 46
+            hub._last_aviso_t -= 46
             hub.handle_event({"zone": "AVISO", "distance_cm": 141.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 1)
             # PARE 0,1 cm (ruído) não quebra um LIVRE contínuo; LIVRE contínuo ≥ AVISO_CLEAR_SECONDS rearma
@@ -706,13 +708,19 @@ class TestAvisoAntiRepeat(unittest.TestCase):
             hub._track_zone_telemetry({"zone": "AVISO", "med": "140"})
             self.assertIsNone(hub._livre_since)
             hub.last_trigger["t"] -= 46
+            hub._last_aviso_t -= 46
             hub.handle_event({"zone": "AVISO", "distance_cm": 142.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 2)
             # mesmo obstáculo de novo → não; obstáculo ≥ 20 cm mais perto → sim
             hub.last_trigger["t"] -= 46
+            hub._last_aviso_t -= 46
             hub.handle_event({"zone": "AVISO", "distance_cm": 144.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 2)
+            # (na prática a telemetria acompanha a aproximação; a mediana recente passa a ~118)
+            for _ in range(3):
+                hub._track_zone_telemetry({"zone": "AVISO", "med": "118"})
             hub.last_trigger["t"] -= 46
+            hub._last_aviso_t -= 46
             hub.handle_event({"zone": "AVISO", "distance_cm": 118.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 3)
             self.assertEqual(calls[2]["ev"]["distance_cm"], 118.0)
@@ -724,6 +732,7 @@ class TestAvisoAntiRepeat(unittest.TestCase):
                 hub._track_zone_telemetry({"zone": "PARE", "med": "40"})
             self.assertEqual((len(calls), calls[3]["ev"]["zone"], calls[3]["ev"]["distance_cm"]), (4, "PARE", 40.0))
             self.assertIsNone(hub._aviso_announced)
+            hub._last_aviso_t -= 46
             hub.handle_event({"zone": "AVISO", "distance_cm": 144.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 5)
             self.assertEqual(calls[4]["ev"]["zone"], "AVISO")
@@ -938,8 +947,8 @@ class TestJevFastLayer(unittest.TestCase):
 
     def test_phrase_mapping_and_confidence_gate(self):
         r = dict(self.FAKE)
-        self.assertEqual(relay.jev_phrase_for_zone("PARE", r)[0], "É uma parede logo à frente.")
-        self.assertEqual(relay.jev_phrase_for_zone("AVISO", dict(r, tipo="movel"))[0], "Atenção: tem um móvel à frente.")
+        self.assertEqual(relay.jev_phrase_for_zone("PARE", r)[0], "Parece uma parede logo à frente.")
+        self.assertEqual(relay.jev_phrase_for_zone("AVISO", dict(r, tipo="movel"))[0], "Atenção: parece um móvel à frente.")
         self.assertIsNone(relay.jev_phrase_for_zone("PARE", dict(r, tem_obstaculo=0.2))[0])
         self.assertIsNone(relay.jev_phrase_for_zone("PARE", dict(r, tipo="vazio"))[0])
         self.assertIsNone(relay.jev_phrase_for_zone("PARE", dict(r, tipo_conf=0.2))[0])
@@ -963,12 +972,12 @@ class TestJevFastLayer(unittest.TestCase):
                 # enquanto o clipe de PARE toca (prioridade 3), o complemento "VOZ" (prioridade 2) espera a vez
                 d = hub.voice.pending_deferred()
                 self.assertIsNotNone(d)
-                self.assertEqual((d["alert"]["zone"], d["alert"]["text"]), ("VOZ", "É uma parede logo à frente."))
+                self.assertEqual((d["alert"]["zone"], d["alert"]["text"]), ("VOZ", "Parece uma parede logo à frente."))
                 cur = hub.voice._active
                 cur["until"] = time.time() - 0.01
                 hub.voice._finish(cur["token"])
                 comp = q.get(timeout=1)
-                self.assertEqual((comp["zone"], comp["text"], comp["jev"]), ("VOZ", "É uma parede logo à frente.", True))
+                self.assertEqual((comp["zone"], comp["text"], comp["jev"]), ("VOZ", "Parece uma parede logo à frente.", True))
             finally:
                 relay.classify_glasses = old
 
@@ -1094,10 +1103,145 @@ class TestDistanceSanitized(unittest.TestCase):
         self.assertEqual(phrase, "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 35 centímetros.")
         # PARE: o clipe local já disse a distância; complemento não repete
         p2, _ = relay.jev_phrase_for_zone("PARE", r, 39.0)
-        self.assertEqual(p2, "É uma parede logo à frente.")
+        self.assertEqual(p2, "Parece uma parede logo à frente.")
         # distância inválida/ausente não entra na frase
         p3, _ = relay.jev_phrase_for_zone("AVISO", r, 0.2)
         self.assertEqual(p3, "Atenção: parece uma parede à frente.")
+
+
+class TestModesAndStableDistance(unittest.TestCase):
+    """Modos parado/andando, PARE com eco instável (≥20 cm confirma rápido) e distância suavizada."""
+
+    def make_hub(self, d, **kw):
+        hub = relay.Hub(d, trigger=False, mac_voice=False, rotate=0, enhance=False, use_parakeet=False,
+                        use_local_tts=False, agent_voice=True, **kw)
+        calls = []
+
+        def fake_fire(ev, snapshot=None):
+            calls.append({"ev": dict(ev), "snapshot": snapshot})
+            return {"ok": True, "dry_run": True}
+
+        hub.fire = fake_fire
+        return hub, calls
+
+    @staticmethod
+    def drain(q):
+        out = []
+        while True:
+            try:
+                out.append(q.get_nowait())
+            except queue.Empty:
+                return out
+
+    @staticmethod
+    def wait_alert(q, timeout=1.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            m = q.get(timeout=max(0.05, deadline - time.time()))
+            if m.get("type") == "alert":
+                return m
+        raise AssertionError("nenhum alerta recebido")
+
+    def test_mode_commands(self):
+        cases = {"Modo parado": "modo_parado", "Estou sentado trabalhando": "modo_parado", "Pausar os avisos": "modo_parado",
+                 "Modo andando": "modo_andando", "Vamos andar": "modo_andando", "Estou caminhando": "modo_andando",
+                 "Olhar agora": "olhar", "O que tem na minha frente?": "olhar"}
+        for text, expected in cases.items():
+            self.assertEqual(relay.match_voice_command(text), expected, text)
+
+    def test_parado_mode_silences_sonar_but_keeps_look_and_voice(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            hub.serial = FakeSerial()
+            # comando falado troca o modo e confirma
+            self.assertTrue(hub.run_local_command("modo_parado"))
+            a = self.wait_alert(q)
+            self.assertEqual((a["zone"], a["intent"]), ("VOZ", "modo_parado"))
+            self.assertEqual(hub.mode, "parado")
+            self.assertIn("modo parado", relay.normalize_voice_text(a["text"]))
+            self.assertEqual(hub.state["mode"], "parado")
+            # PARE e AVISO do sonar não falam nem chamam ninguém em modo parado
+            hub.handle_event({"zone": "PARE", "distance_cm": 42.0}, allow_snapshot_request=False)
+            for _ in range(4):
+                hub._track_zone_telemetry({"zone": "PARE", "med": "42"})
+            hub.handle_event({"zone": "AVISO", "distance_cm": 130.0}, allow_snapshot_request=False)
+            hub.handle_event({"zone": "FALHA"}, allow_snapshot_request=False)
+            time.sleep(0.6)
+            self.assertEqual([m for m in self.drain(q) if m.get("type") == "alert"], [])
+            self.assertEqual(calls, [])
+            # OLHAR continua funcional: pede foto e manda para o agente descrever o ambiente
+            self.assertTrue(hub.run_local_command("olhar"))
+            msgs = [m for m in self.drain(q) if m.get("type") == "alert"]
+            self.assertEqual(msgs[0]["text"], "Olhando agora.")
+            self.assertEqual(hub.pending.get("zone"), "OLHAR")
+            self.assertEqual(hub.serial.written[-1], b"c")
+            hub.pending = None
+            hub.pending_agent.clear()
+            # volta para andando: AVISO seguinte volta a chamar o agente e PARE fala local
+            self.assertTrue(hub.run_local_command("modo_andando"))
+            q_all = [m for m in self.drain(q) if m.get("type") == "alert"]
+            self.assertEqual(q_all[-1]["intent"], "modo_andando")
+            hub.handle_event({"zone": "AVISO", "distance_cm": 130.0}, allow_snapshot_request=False)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["ev"]["zone"], "AVISO")
+
+    def test_unstable_echo_far_pare_confirms_fast_but_near_noise_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            old = relay.PARE_CONFIRM_WINDOW
+            relay.PARE_CONFIRM_WINDOW = 0.25
+            try:
+                # obstáculo real a ~50 cm com eco instável: EVENT + 1 quadro TEL já confirma
+                hub.handle_event({"zone": "PARE", "distance_cm": 50.8}, allow_snapshot_request=False)
+                hub._track_zone_telemetry({"zone": "PARE", "med": "50.2"})
+                a = q.get(timeout=1)
+                self.assertEqual((a["zone"], a["clip"]), ("PARE", "/voice/pare.wav"))
+                self.assertIn("50 centímetros", a["text"])
+                self.assertEqual(len(calls), 1)
+                # pico de mesa 4,6 cm com 1–2 quadros continua ignorado
+                hub._pare_state = None
+                hub.pending_agent.clear()
+                self.drain(q)
+                hub.handle_event({"zone": "PARE", "distance_cm": 4.6}, allow_snapshot_request=False)
+                hub._track_zone_telemetry({"zone": "PARE", "med": "4.6"})
+                hub._track_zone_telemetry({"zone": "PARE", "med": "4.8"})
+                time.sleep(0.45)
+                self.assertEqual([m for m in self.drain(q) if m.get("type") == "alert"], [])
+                self.assertEqual(len(calls), 1)
+            finally:
+                relay.PARE_CONFIRM_WINDOW = old
+
+    def test_aviso_distance_smoothed_and_rounded_to_5cm(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            for med in ("143.0", "147.0", "141.0", "145.0"):
+                hub._track_zone_telemetry({"zone": "AVISO", "med": med})
+            hub.handle_event({"zone": "AVISO", "distance_cm": 118.0}, allow_snapshot_request=False)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["ev"]["distance_cm"], 143.0)  # mediana de [143,147,141,145,118] = 143 (o pico 118 não domina)
+            r = {"ok": True, "tem_obstaculo": 0.9, "tipo": "parede", "tipo_conf": 0.8, "risco": "aviso"}
+            phrase, _ = relay.jev_phrase_for_zone("AVISO", r, 147.0)
+            self.assertEqual(phrase, "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 45 centímetros.")
+            phrase, _ = relay.jev_phrase_for_zone("AVISO", r, 104.0)
+            self.assertEqual(phrase, "Atenção: parece uma parede à frente, a mais ou menos 1 metro e 5 centímetros.")
+
+    def test_aviso_chatter_min_gap(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            hub.handle_event({"zone": "AVISO", "distance_cm": 140.0}, allow_snapshot_request=False)
+            self.assertEqual(len(calls), 1)
+            # eco oscilou e mudou ≥20 cm logo em seguida (2 s): não tagarela
+            hub._last_aviso_t = time.time() - 2.0
+            hub.last_trigger["t"] -= 46
+            hub.handle_event({"zone": "AVISO", "distance_cm": 100.0}, allow_snapshot_request=False)
+            self.assertEqual(len(calls), 1)
+            # passado AVISO_MIN_GAP, volta a anunciar
+            hub._last_aviso_t = time.time() - (relay.AVISO_MIN_GAP + 0.5)
+            hub.last_trigger["t"] -= 46
+            hub.handle_event({"zone": "AVISO", "distance_cm": 100.0}, allow_snapshot_request=False)
+            self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

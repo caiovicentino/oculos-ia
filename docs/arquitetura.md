@@ -84,12 +84,19 @@ Tudo é gravado em `out/` (ignorado pelo git):
 
 Quando o fallback dispara e depois a resposta do agente chega para o mesmo `event_id`, uma resposta de AVISO tardia é ignorada (o clipe local já avisou); respostas de VOZ/OLHAR ainda tocam.
 
+### Modos de uso: `andando` × `parado`
+
+- **`andando` (padrão):** avisos automáticos do sonar ligados (PARE local imediato, FALHA local, AVISO pelo Jev/agente com distância). É o modo de locomoção.
+- **`parado` (trabalho/estudo sentado):** eventos PARE/AVISO/FALHA do sonar são registrados no log mas **não falam nem chamam nuvem** — mesa, monitor e cadeira são obstáculos esperados. "Olhar agora" / "o que tem na minha frente?" continua descrevendo o ambiente pelo agente (LLM), e perguntas por voz continuam funcionando.
+- Troca: voz ("modo parado", "estou sentado", "modo andando", "vamos andar"), botões 🚶/🪑 na página `/phone`, `POST /mode {"mode":"andando"|"parado"}`, ou `--mode` / `OCULOS_MODE` na inicialização (padrão `andando`). Trocar zera os estados do sonar.
+
 ### PARE e FALHA locais e imediatos (modo agente)
 
 - **PARE só é aceito se persistir:** o hub junta o EVENT `PARE` com a telemetria (`TEL`) e exige 3 quadros em PARE (~180 ms, janela máxima de 0,45 s). Um pico isolado de 3–10 cm (eco da mesa ou dos fios) é registrado como `PARE transitório ignorado`: não fala, não chama o agente e não rearma o AVISO.
-- **PARE confirmado fala na hora** pelo clipe local (prioridade 3, interrompe qualquer áudio) e o agente é chamado **uma vez por encontro** apenas para complementar com o contexto visual (ex.: "É uma parede branca bem à frente."). A resposta do agente tem o "Pare!" inicial removido (se necessário, o complemento é resintetizado pelo TTS local) e é descartada se o obstáculo já saiu do PARE ou se passou de 30 s.
+- **PARE confirmado fala na hora** pelo clipe local (prioridade 3, interrompe qualquer áudio) e o agente é chamado **uma vez por encontro** apenas para complementar com o contexto visual (ex.: "Parece uma parede logo à frente."). A confirmação aceita 3 quadros de telemetria (~180 ms) **ou 1 quadro já a ≥ 20 cm** — com eco instável um obstáculo real a 50 cm não some; picos de mesa/fios (3–12 cm, 1–2 quadros) continuam ignorados. A distância falada é a mediana das leituras da janela. A resposta do agente tem o "Pare!" inicial removido (se necessário, o complemento é resintetizado pelo TTS local) e é descartada se o obstáculo já saiu do PARE ou se passou de 30 s.
 - **Obstáculo parado não tagarela:** depois do aviso imediato, no máximo 2 lembretes espaçados 4 s; só volta a falar antes disso se ficar ≥ 10 cm mais perto. O encontro termina após 2 s fora de PARE (aí um novo PARE fala e chama o agente de novo).
 - **FALHA** fala o clipe local na hora e não chama o agente (não há foto a descrever).
+- **Distância suavizada e arredondada:** para AVISO, a distância falada é a mediana da telemetria válida dos últimos 0,9 s (incluindo a leitura do EVENT) e é arredondada a 5 cm na fala ("a mais ou menos 1 metro e 45 centímetros"); há um intervalo mínimo de 8 s entre AVISOs automáticos para o eco oscilante não tagarelar.
 - **Camada rápida Jev (opcional):** com uma chave do Vercel AI Gateway configurada, PARE e AVISO não chamam a LLM: a foto vai para o modelo de decisão `typesafe-ai/jev-1.16.0` (~1–1,6 s), que devolve o tipo de obstáculo e o risco; o hub fala a frase curta pelo TTS local (ex.: "É uma parede logo à frente.") e cai no clipe genérico se a classificação for incerta/erro. OLHAR e VOZ continuam com o agente. Detalhes em `voz-e-agente.md`.
 
 ### AVISO sem repetição
@@ -146,6 +153,7 @@ Para AVISO, espera a foto fresca e pede ao Apple Vision (`tools/vision_check`, c
 | POST | `/event` | JSON de EVENT (igual ao serial) | 202 aceito |
 | POST | `/snapshot` | bytes de um JPEG (`ff d8…`) | 200 `{"saved":true}` — caminho para firmware Wi-Fi |
 | POST | `/look` | — | 200 `{ok,event_id,zone:"OLHAR",distance_cm}` ou 409 (captura em andamento / sem placa) |
+| POST | `/mode` | `{"mode":"andando"\|"parado"}` | 200 `{ok,mode,old}` (troca o modo de uso na hora) |
 | POST | `/voice/listen` | `{"on":true\|false}` | estado da escuta |
 | POST | `/say` | `{"event_id","zone","text","audio_path"?}` | 200 `{ok,clip,zone}` — o agente entrega a fala pronta |
 

@@ -84,12 +84,19 @@ Everything is written under `out/` (git-ignored):
 
 If the fallback fires and the agent's answer for the same `event_id` arrives later, a late AVISO answer is ignored (the local clip already warned); VOZ/OLHAR answers still play.
 
+### Usage modes: `andando` (walking) × `parado` (seated)
+
+- **`andando` (default):** automatic sonar alerts on (immediate local PARE, local FALHA, AVISO through Jev/agent with distance). Walking mode.
+- **`parado` (seated work/study):** sonar PARE/AVISO/FALHA events are logged but **neither speak nor call the cloud** — desk, monitor and chair are expected obstacles. "Olhar agora" / "o que tem na minha frente?" still describes the environment through the agent (LLM), and spoken questions keep working.
+- Switching: voice ("modo parado", "estou sentado", "modo andando", "vamos andar"), the 🚶/🪑 buttons on `/phone`, `POST /mode {"mode":"andando"|"parado"}`, or `--mode` / `OCULOS_MODE` at startup (default `andando`). Switching resets the sonar states.
+
 ### Immediate local PARE and FALHA (agent mode)
 
 - **PARE is only accepted if it persists:** the hub combines the `PARE` EVENT with telemetry (`TEL`) and requires 3 PARE frames (~180 ms, 0.45 s maximum window). An isolated 3–10 cm spike (table or wire echo) is logged as `PARE transitório ignorado`: it does not speak, does not call the agent and does not re-arm AVISO.
-- **Confirmed PARE speaks at once** through the local clip (priority 3, interrupts any audio) and the agent is called **once per encounter** only to add visual context (e.g. "É uma parede branca bem à frente."). The agent reply has its leading "Pare!" stripped (if needed, the complement is re-synthesised by local TTS) and is dropped if the obstacle is no longer in PARE or after 30 s.
+- **Confirmed PARE speaks at once** through the local clip (priority 3, interrupts any audio) and the agent is called **once per encounter** only to add visual context (e.g. "Parece uma parede logo à frente."). Confirmation accepts 3 telemetry frames (~180 ms) **or 1 frame already at ≥ 20 cm** — with an unstable echo a real obstacle at 50 cm is not lost; 3–12 cm table spikes remain ignored. The spoken distance is the median of the window readings. The agent reply has its leading "Pare!" stripped (if needed, the complement is re-synthesised by local TTS) and is dropped if the obstacle is no longer in PARE or after 30 s.
 - **A stationary obstacle does not chatter:** after the immediate warning, at most 2 reminders 4 s apart; it speaks earlier only if the obstacle gets ≥ 10 cm closer. The encounter ends after 2 s out of PARE (then a new PARE speaks and calls the agent again).
 - **FALHA** plays the local clip immediately and does not call the agent (there is no photo to describe).
+- **Smoothed, rounded distance:** for AVISO, the spoken distance is the median of valid telemetry from the last 0.9 s (including the EVENT reading) rounded to 5 cm ("a mais ou menos 1 metro e 45 centímetros"); automatic AVISOs have a minimum gap of 8 s so an oscillating echo does not chatter.
 - **Jev fast layer (optional):** with a Vercel AI Gateway key configured, PARE and AVISO do not call the LLM: the photo goes to the `typesafe-ai/jev-1.16.0` decision model (~1–1.6 s), which returns the obstacle type and risk; the hub speaks the short sentence through local TTS (e.g. "É uma parede logo à frente.") and falls back to the generic clip if classification is uncertain or fails. OLHAR and VOZ remain with the agent. Details in `voice-and-agent.md`.
 
 ### AVISO anti-repeat
@@ -146,6 +153,7 @@ For AVISO, it waits for the fresh photo and asks Apple Vision (`tools/vision_che
 | POST | `/event` | EVENT JSON (same as serial) | 202 accepted |
 | POST | `/snapshot` | JPEG bytes (`ff d8…`) | 200 `{"saved":true}` — path for future Wi-Fi firmware |
 | POST | `/look` | — | 200 `{ok,event_id,zone:"OLHAR",distance_cm}` or 409 (capture in progress / no board) |
+| POST | `/mode` | `{"mode":"andando"\|"parado"}` | 200 `{ok,mode,old}` (switches usage mode live) |
 | POST | `/voice/listen` | `{"on":true\|false}` | listening state |
 | POST | `/say` | `{"event_id","zone","text","audio_path"?}` | 200 `{ok,clip,zone}` — the agent delivers the ready speech |
 

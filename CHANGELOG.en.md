@@ -4,6 +4,20 @@
 
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are AAAA-MM-DD.
 
+## [0.3.0] — 2026-12-26
+
+### Added
+
+- **Usage modes `andando` × `parado`:** in `parado` (seated work/study) the sonar neither speaks nor calls the cloud on its own (desk, monitor and chair are expected obstacles); "Olhar agora" / "o que tem na minha frente?" keeps describing the environment through the agent (LLM) and spoken questions keep working. Switching by voice ("modo parado", "estou sentado", "modo andando", "vamos andar"), 🚶/🪑 buttons on `/phone`, `POST /mode` or `--mode`/`OCULOS_MODE` (default `andando`). Switching resets the sonar states.
+- **OLHAR routine:** the agent now describes the environment in 1–2 sentences (main objects, relative position, what is closest) instead of a single generic sentence.
+
+### Fixed
+
+- **PARE with unstable echo:** confirmed by 3 telemetry frames (~180 ms) **or 1 frame already at ≥ 20 cm**; a real obstacle at ~50 cm whose echo drops is no longer discarded as transient (3–12 cm table spikes remain ignored). The spoken distance is the median of the window readings.
+- **More stable, honest distance:** for AVISO the distance is the median of valid telemetry from the last 0.9 s (including the EVENT) rounded to 5 cm in speech ("a mais ou menos 1 metro e 45 centímetros"); a minimum gap of 8 s between automatic AVISOs avoids chatter with an oscillating echo.
+- **More cautious Jev phrases:** "Parece um móvel/pessoa/objeto à frente" instead of asserting the type; Jev does not repeat the distance on PARE.
+- Hub tests: **43** (5 new in `TestModesAndStableDistance`).
+
 ## [0.2.1] — 2026-12-26
 
 ### Fixed
