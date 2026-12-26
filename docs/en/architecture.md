@@ -76,13 +76,20 @@ Everything is written under `out/` (git-ignored):
 
 | Zone | Trigger | Cooldown between triggers | Local fallback if the agent does not answer |
 |---|---|---|---|
-| PARE | EVENT `PARE` with ≥ 3 cm | 8 s | 6 s (clip `voice/pare.wav`) |
-| FALHA | EVENT `FALHA` | 10 s | 8 s (`voice/falha.wav`) |
+| PARE | EVENT `PARE` with ≥ 3 cm that **persists ~200 ms** (3 TEL frames) | 1 agent call per obstacle | **immediate local clip** (`voice/pare.wav`); the agent only adds visual context |
+| FALHA | EVENT `FALHA` | 10 s between warnings | **immediate local clip** (`voice/falha.wav`); the agent is not called |
 | AVISO | EVENT `AVISO` with ≥ 3 cm and the anti-repeat rules | 45 s | 10 s (`voice/aviso.wav`) |
 | OLHAR | `POST /look`, the 👁 button or the spoken command "Olhar agora" | — | 35 s (`voice/limitado.wav`) |
 | VOZ | spoken question that is not a local command | — | 45 s (`voice/voz_falhou.wav`) |
 
-If the fallback fires and the agent's answer for the same `event_id` arrives later, a late AVISO answer is ignored (the local clip already warned); PARE/FALHA/VOZ/OLHAR answers still play (for PARE/FALHA the agent may add what it saw, e.g. "monitor ahead").
+If the fallback fires and the agent's answer for the same `event_id` arrives later, a late AVISO answer is ignored (the local clip already warned); VOZ/OLHAR answers still play.
+
+### Immediate local PARE and FALHA (agent mode)
+
+- **PARE is only accepted if it persists:** the hub combines the `PARE` EVENT with telemetry (`TEL`) and requires 3 PARE frames (~180 ms, 0.45 s maximum window). An isolated 3–10 cm spike (table or wire echo) is logged as `PARE transitório ignorado`: it does not speak, does not call the agent and does not re-arm AVISO.
+- **Confirmed PARE speaks at once** through the local clip (priority 3, interrupts any audio) and the agent is called **once per encounter** only to add visual context (e.g. "É uma parede branca bem à frente."). The agent reply has its leading "Pare!" stripped (if needed, the complement is re-synthesised by local TTS) and is dropped if the obstacle is no longer in PARE or after 30 s.
+- **A stationary obstacle does not chatter:** after the immediate warning, at most 2 reminders 4 s apart; it speaks earlier only if the obstacle gets ≥ 10 cm closer. The encounter ends after 2 s out of PARE (then a new PARE speaks and calls the agent again).
+- **FALHA** plays the local clip immediately and does not call the agent (there is no photo to describe).
 
 ### AVISO anti-repeat
 

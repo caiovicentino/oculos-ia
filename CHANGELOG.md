@@ -4,6 +4,16 @@
 
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no padrão AAAA-MM-DD.
 
+## [0.1.1] — 2026-12-26
+
+### Corrigido
+
+- **PARE e FALHA imediatos no modo `--agent-voice`:** o clipe local de segurança fala na hora (prioridade 3), sem esperar os 6 s/8 s de fallback nem a nuvem. O agente é chamado uma única vez por obstáculo PARE, só para complementar com o contexto visual; a resposta é limpa do "Pare!" repetido e descartada se o obstáculo já saiu do PARE ou se é velha.
+- **PARE transitório (3–10 cm) ignorado:** o PARE só é aceito se persistir ~200 ms (3 quadros de telemetria). Picos de eco da mesa/fios não falam nem chamam o agente; antes, com o óculos parado na mesa, disparavam "Pare! Obstáculo muito perto" e rearmavam o AVISO a cada ~2 min.
+- **PARE de obstáculo parado não tagarela nem gasta cota:** aviso imediato + no máximo 2 lembretes espaçados 4 s; volta a falar na hora se ficar ≥ 10 cm mais perto; a nuvem é chamada só uma vez por encontro (novo obstáculo depois de 2 s fora de PARE).
+- **FALHA não chama mais o agente** (não há foto a descrever): só o clipe local, na hora.
+- Testes do hub: **31** (6 novos em `TestPareLocalImmediateAndNatural`).
+
 ## [0.1.0] — 2026-12-24
 
 Primeira versão pública do protótipo.

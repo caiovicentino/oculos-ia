@@ -713,10 +713,13 @@ class TestAvisoAntiRepeat(unittest.TestCase):
             hub.handle_event({"zone": "AVISO", "distance_cm": 118.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 3)
             self.assertEqual(calls[2]["ev"]["distance_cm"], 118.0)
-            # um PARE real (passou bem perto, ex.: 40 cm) rearma: o AVISO seguinte volta a chamar o agente
+            # um PARE real CONFIRMADO (passou bem perto, ex.: 40 cm) rearma o AVISO; o PARE fala local e chama o
+            # agente UMA vez só para contexto visual
             hub.last_trigger["t"] -= 10
             hub.handle_event({"zone": "PARE", "distance_cm": 40.0}, allow_snapshot_request=False)
-            self.assertEqual((len(calls), calls[3]["ev"]["zone"]), (4, "PARE"))
+            for _ in range(relay.PARE_CONFIRM_FRAMES):
+                hub._track_zone_telemetry({"zone": "PARE", "med": "40"})
+            self.assertEqual((len(calls), calls[3]["ev"]["zone"], calls[3]["ev"]["distance_cm"]), (4, "PARE", 40.0))
             self.assertIsNone(hub._aviso_announced)
             hub.handle_event({"zone": "AVISO", "distance_cm": 144.0}, allow_snapshot_request=False)
             self.assertEqual(len(calls), 5)
@@ -780,6 +783,136 @@ class TestAvisoAntiRepeat(unittest.TestCase):
             with self.assertRaises(queue.Empty):
                 q.get(timeout=0.2)
             self.assertFalse(hub.voice.is_playing())
+
+
+class TestPareLocalImmediateAndNatural(unittest.TestCase):
+    """PARE/FALHA falam pelo clipe local na hora; PARE só é aceito se persistir; obstáculo parado não repete nem gasta cota."""
+
+    def make_hub(self, d):
+        hub = relay.Hub(d, trigger=False, mac_voice=False, rotate=0, enhance=False, use_parakeet=False,
+                        use_local_tts=False, agent_voice=True)
+        calls = []
+
+        def fake_fire(ev, snapshot=None):
+            calls.append({"ev": dict(ev), "snapshot": snapshot})
+            return {"ok": True, "dry_run": True}
+
+        hub.fire = fake_fire
+        return hub, calls
+
+    @staticmethod
+    def drain(q):
+        out = []
+        while True:
+            try:
+                out.append(q.get_nowait())
+            except queue.Empty:
+                return out
+
+    def confirm_pare(self, hub, q, cm=39.0):
+        hub.handle_event({"zone": "PARE", "distance_cm": cm}, allow_snapshot_request=False)
+        self.assertEqual(self.drain(q), [], "PARE não pode falar antes de confirmar persistência")
+        for _ in range(relay.PARE_CONFIRM_FRAMES):
+            hub._track_zone_telemetry({"zone": "PARE", "med": "%.1f" % cm})
+        return [a for a in self.drain(q) if a.get("type") == "alert"]
+
+    def test_pare_confirmed_speaks_local_immediately_and_asks_agent_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            alerts = self.confirm_pare(hub, q, 39.0)
+            self.assertEqual(len(alerts), 1)
+            a = alerts[0]
+            self.assertEqual((a["zone"], a["clip"]), ("PARE", "/voice/pare.wav"))
+            self.assertTrue(a.get("safety"))
+            self.assertIn("39 centímetros", a["text"])
+            # o agente é chamado UMA vez, só para contexto visual (sem timer de fallback de 6 s)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual((calls[0]["ev"]["zone"], calls[0]["ev"]["distance_cm"]), ("PARE", 39.0))
+            self.assertIn(calls[0]["ev"]["event_id"], hub.pending_agent)
+
+    def test_transient_pare_spike_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            old = relay.PARE_CONFIRM_WINDOW
+            relay.PARE_CONFIRM_WINDOW = 0.15
+            try:
+                hub.handle_event({"zone": "PARE", "distance_cm": 3.7}, allow_snapshot_request=False)
+                hub._track_zone_telemetry({"zone": "PARE", "med": "3.7"})   # 1 quadro só (eco da mesa)
+                hub._track_zone_telemetry({"zone": "LIVRE", "med": "-"})
+                time.sleep(0.3)
+            finally:
+                relay.PARE_CONFIRM_WINDOW = old
+            self.assertEqual(self.drain(q), [], "pico isolado de 3,7 cm não pode falar")
+            self.assertEqual(calls, [])
+            self.assertIsNone(hub._pare_state)
+
+    def test_static_pare_repeats_at_most_twice_then_silent_and_never_calls_cloud_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            alerts = self.confirm_pare(hub, q, 39.0)
+            self.assertEqual(len(alerts), 1)
+            self.assertEqual(len(calls), 1)
+            # mesmo obstáculo logo em seguida → silêncio total
+            self.assertEqual(self.confirm_pare(hub, q, 40.0), [])
+            self.assertEqual(len(calls), 1)
+            # passado PARE_REPEAT_SECONDS → lembrete 1/2 e depois 2/2
+            for _ in range(2):
+                hub._pare_state["t"] -= (relay.PARE_REPEAT_SECONDS + 0.1)
+                alerts = self.confirm_pare(hub, q, 41.0)
+                self.assertEqual([a["clip"] for a in alerts], ["/voice/pare.wav"])
+            # terceiro lembrete não acontece: obstáculo parado não tagarela
+            hub._pare_state["t"] -= (relay.PARE_REPEAT_SECONDS + 0.1)
+            self.assertEqual(self.confirm_pare(hub, q, 40.0), [])
+            self.assertEqual(len(calls), 1, "PARE repetido não pode chamar a nuvem de novo")
+            # ficou ≥10 cm mais perto → fala na hora de novo (nuvem continua sem ser chamada)
+            alerts = self.confirm_pare(hub, q, 25.0)
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("25 centímetros", alerts[0]["text"])
+            self.assertEqual(len(calls), 1)
+
+    def test_clear_path_ends_encounter_and_new_obstacle_speaks_and_calls_agent_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            self.assertEqual(len(self.confirm_pare(hub, q, 39.0)), 1)
+            self.assertEqual(len(calls), 1)
+            hub._track_zone_telemetry({"zone": "LIVRE", "med": "-"})
+            hub._pare_clear_since -= (relay.PARE_CLEAR_SECONDS + 0.5)
+            hub._track_zone_telemetry({"zone": "LIVRE", "med": "-"})
+            self.assertIsNone(hub._pare_state)
+            alerts = self.confirm_pare(hub, q, 45.0)
+            self.assertEqual(len(alerts), 1)
+            self.assertEqual(len(calls), 2)
+
+    def test_falha_speaks_local_immediately_without_cloud(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            hub.handle_event({"zone": "FALHA"}, allow_snapshot_request=False)
+            a = q.get(timeout=1)
+            self.assertEqual((a["zone"], a["clip"]), ("FALHA", "/voice/falha.wav"))
+            self.assertTrue(a.get("safety"))
+            self.assertEqual(calls, [])
+
+    def test_agent_pare_answer_strips_repeated_pare_and_is_dropped_when_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            hub, calls = self.make_hub(d)
+            q = hub.voice.subscribe("page-teste")
+            self.confirm_pare(hub, q, 39.0)
+            eid = calls[0]["ev"]["event_id"]
+            alert = hub.agent_say({"event_id": eid, "zone": "PARE", "text": "Pare! Superfície branca à frente."})
+            self.assertEqual(alert["text"], "Superfície branca à frente.")
+            self.assertIsNone(alert["clip"])
+            got = q.get(timeout=1)
+            self.assertEqual((got["zone"], got["text"]), ("PARE", "Superfície branca à frente."))
+            # obstáculo já saiu do PARE → complemento tardio é ignorado
+            hub._pare_state = None
+            hub.agent_say({"event_id": eid + "-x", "zone": "PARE", "text": "Pare! Outra coisa."})
+            with self.assertRaises(queue.Empty):
+                q.get(timeout=0.3)
 
 
 if __name__ == "__main__":

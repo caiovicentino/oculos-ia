@@ -76,13 +76,20 @@ Tudo é gravado em `out/` (ignorado pelo git):
 
 | Zona | Gatilho | Cooldown entre disparos | Fallback local se o agente não responder |
 |---|---|---|---|
-| PARE | EVENT `PARE` com ≥ 3 cm | 8 s | 6 s (clipe `voice/pare.wav`) |
-| FALHA | EVENT `FALHA` | 10 s | 8 s (`voice/falha.wav`) |
+| PARE | EVENT `PARE` com ≥ 3 cm que **persiste ~200 ms** (3 quadros TEL) | 1 chamada ao agente por obstáculo | **clipe local imediato** (`voice/pare.wav`); o agente só complementa com contexto visual |
+| FALHA | EVENT `FALHA` | 10 s entre avisos | **clipe local imediato** (`voice/falha.wav`); o agente não é chamado |
 | AVISO | EVENT `AVISO` com ≥ 3 cm e regras anti-repetição | 45 s | 10 s (`voice/aviso.wav`) |
 | OLHAR | `POST /look`, botão 👁 ou comando "Olhar agora" | — | 35 s (`voice/limitado.wav`) |
 | VOZ | pergunta falada que não é comando local | — | 45 s (`voice/voz_falhou.wav`) |
 
-Quando o fallback dispara e depois a resposta do agente chega para o mesmo `event_id`, uma resposta de AVISO tardia é ignorada (o clipe local já avisou); respostas de PARE/FALHA/VOZ/OLHAR ainda tocam (para PARE/FALHA, o agente pode acrescentar o que viu, ex.: "monitor à frente").
+Quando o fallback dispara e depois a resposta do agente chega para o mesmo `event_id`, uma resposta de AVISO tardia é ignorada (o clipe local já avisou); respostas de VOZ/OLHAR ainda tocam.
+
+### PARE e FALHA locais e imediatos (modo agente)
+
+- **PARE só é aceito se persistir:** o hub junta o EVENT `PARE` com a telemetria (`TEL`) e exige 3 quadros em PARE (~180 ms, janela máxima de 0,45 s). Um pico isolado de 3–10 cm (eco da mesa ou dos fios) é registrado como `PARE transitório ignorado`: não fala, não chama o agente e não rearma o AVISO.
+- **PARE confirmado fala na hora** pelo clipe local (prioridade 3, interrompe qualquer áudio) e o agente é chamado **uma vez por encontro** apenas para complementar com o contexto visual (ex.: "É uma parede branca bem à frente."). A resposta do agente tem o "Pare!" inicial removido (se necessário, o complemento é resintetizado pelo TTS local) e é descartada se o obstáculo já saiu do PARE ou se passou de 30 s.
+- **Obstáculo parado não tagarela:** depois do aviso imediato, no máximo 2 lembretes espaçados 4 s; só volta a falar antes disso se ficar ≥ 10 cm mais perto. O encontro termina após 2 s fora de PARE (aí um novo PARE fala e chama o agente de novo).
+- **FALHA** fala o clipe local na hora e não chama o agente (não há foto a descrever).
 
 ### AVISO sem repetição
 

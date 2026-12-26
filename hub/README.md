@@ -109,7 +109,7 @@ cd hub
 python3 -m unittest discover -s tests -v
 ```
 
-- **25 testes**: 24 rodam sempre (precisam de `ffmpeg` para gerar um JPEG sintético; sem ffmpeg os 3 de rotação são pulados) e 1 é opcional do Parakeet real. Resultado na bancada: `OK (skipped=1)` sem os modelos; com `SHERPA_ONNX_ADDON`, `PARAKEET_MODEL_DIR` e `OCULOS_TEST_VOICE_WAV` apontando para um WAV 16 kHz mono de fala em pt-BR, o 25º também passa.
+- **31 testes**: 30 rodam sempre (precisam de `ffmpeg` para gerar um JPEG sintético; sem ffmpeg os 3 de rotação são pulados) e 1 é opcional do Parakeet real. Resultado na bancada: `OK (skipped=1)` sem os modelos; com `SHERPA_ONNX_ADDON`, `PARAKEET_MODEL_DIR` e `OCULOS_TEST_VOICE_WAV` apontando para um WAV 16 kHz mono de fala em pt-BR, o 25º também passa.
 - O teste usa um JPEG sintético (barras de teste do ffmpeg) e os WAVs de `voice/`; nenhuma foto ou gravação real de usuário entra no repositório.
 
 ## Solução de problemas

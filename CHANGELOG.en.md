@@ -4,6 +4,16 @@
 
 Format inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are AAAA-MM-DD.
 
+## [0.1.1] — 2026-12-26
+
+### Fixed
+
+- **Immediate PARE and FALHA in `--agent-voice` mode:** the local safety clip speaks at once (priority 3), without waiting for the 6 s/8 s fallback or the cloud. The agent is called once per PARE obstacle only to add visual context; its reply is stripped of the repeated "Pare!" and dropped if the obstacle is no longer in PARE or the reply is stale.
+- **Transient PARE (3–10 cm) ignored:** PARE is only accepted if it persists ~200 ms (3 telemetry frames). Echo spikes from the table/wires neither speak nor call the agent; previously, with the glasses resting on the table, they fired "Pare! Obstáculo muito perto" and re-armed AVISO every ~2 min.
+- **Static PARE no longer chatters or burns quota:** immediate warning + at most 2 reminders 4 s apart; speaks again immediately if it gets ≥ 10 cm closer; the cloud is called only once per encounter (new obstacle after 2 s out of PARE).
+- **FALHA no longer calls the agent** (no photo to describe): local clip only, immediately.
+- Hub tests: **31** (6 new in `TestPareLocalImmediateAndNatural`).
+
 ## [0.1.0] — 2026-12-24
 
 First public release of the prototype.

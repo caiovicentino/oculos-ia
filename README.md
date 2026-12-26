@@ -31,7 +31,7 @@ Assistente vestível de apoio à mobilidade para pessoas com deficiência visual
 
 ## Como funciona a segurança
 
-- **Ultrassom é o alerta imediato.** Zonas com histerese: acima de 1,5 m silêncio; 0,6–1,5 m **AVISO**; até 0,6 m **PARE**. O firmware da ESP32-S3 descarta ecos falsos (< 3 cm, crosstalk) e entra em **FALHA** se o ruído curto dominar.
+- **Ultrassom é o alerta imediato e local.** Zonas com histerese: acima de 1,5 m silêncio; 0,6–1,5 m **AVISO**; até 0,6 m **PARE**. O firmware da ESP32-S3 descarta ecos falsos (< 3 cm, crosstalk) e entra em **FALHA** se o ruído curto dominar.
 - **O agente é consultivo, não é o freio.** Se o agente não responder a tempo, o hub fala o clipe local de segurança (PARE em 6 s, FALHA em 8 s, AVISO em 10 s).
 - **Prioridade de áudio:** PARE/FALHA/SEM_SINAL interrompem qualquer coisa; respostas ao usuário (voz, "olhar agora", comandos) nunca são cortadas por AVISO; AVISO espera a resposta acabar.
 - **AVISO de obstáculo parado não repete.** Só chama o agente de novo se o obstáculo mudar de distância ≥ 20 cm, houver caminho livre por 30 s ou ocorrer um PARE real. Isso evita tagarelice, interrupções e gasto de cota.
@@ -55,7 +55,7 @@ Resumo (pinagem completa e montagem em [`docs/hardware.md`](docs/hardware.md)):
 
 ```bash
 cd hub
-python3 -m unittest discover -s tests -v      # 25 testes (24 rodam com ffmpeg no PATH; 1 opcional do Parakeet)
+python3 -m unittest discover -s tests -v      # 31 testes (30 rodam com ffmpeg no PATH; 1 opcional do Parakeet)
 python3 relay.py --no-trigger --simulate '{"test":true,"zone":"PARE","distance_cm":38}'
 ```
 
@@ -88,7 +88,7 @@ Contrato, payloads de cada zona e configuração de reconhecimento/síntese: [`d
 | HC-SR04 na ESP32-S3 | bancada: LIVRE em sala aberta (312–367 cm), AVISO no teto (~129 cm), PARE com a mão (38→23 cm); transições estáveis a ~17 Hz |
 | Câmera na ESP32-S3 (OV5640 via config OV2640) | JPEG 800×600 (~20–50 KB) pela USB; pinagem dos clones N16R8 confirmada |
 | Pipeline ponta a ponta | eventos → foto → agente → áudio tocado no Mac e no celular; latência real do agente ~15–25 s (depende do serviço) |
-| Hub | `hub/tests/test_hub_voice.py`: **25 testes** — rotação/melhoria da foto, VAD + transcrição (fakes), comandos locais, fallback, escuta contínua, arbitragem de prioridade do áudio, AVISO sem repetição, exclusividade de saída |
+| Hub | `hub/tests/test_hub_voice.py`: **31 testes** — rotação/melhoria da foto, VAD + transcrição (fakes), comandos locais, fallback, escuta contínua, arbitragem de prioridade do áudio, AVISO sem repetição, exclusividade de saída |
 
 ## Limitações conhecidas (honestas)
 

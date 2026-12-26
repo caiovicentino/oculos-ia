@@ -76,7 +76,21 @@ AVISO_CHANGE_CM = 20.0
 AVISO_CLEAR_SECONDS = 30.0
 # Se o agente não responder, fala o clipe local. Medido em bancada: uma volta completa pela nuvem leva ~15–25 s
 # para olhar/gerar o áudio e devolver por /say; por isso OLHAR/VOZ esperam mais (PARE/FALHA/AVISO seguem rápidos).
-AGENT_FALLBACK_DELAY = {"PARE": 6.0, "FALHA": 8.0, "AVISO": 10.0, "OLHAR": 35.0, "VOZ": 45.0}
+# PARE e FALHA são LOCAIS e IMEDIATOS também no modo --agent-voice: o clipe de segurança fala na hora
+# (prioridade 3) e só o PARE chama o agente, UMA vez por obstáculo, para complementar com o contexto visual.
+# O PARE só é aceito se a leitura persistir ~200 ms (3 quadros TEL de 60 ms); um pico isolado de 3–10 cm
+# (eco da mesa/fios) é descartado como transitório — antes ele disparava "Pare! Obstáculo muito perto" e
+# rearmava o AVISO a cada ~2 min com o óculos parado na mesa.
+PARE_MIN_CM = 3.0             # abaixo disso é eco curto (crosstalk), igual ao firmware
+PARE_CONFIRM_WINDOW = 0.45    # janela máxima para confirmar persistência (s)
+PARE_CONFIRM_FRAMES = 3       # quadros TEL em PARE (~180 ms a 17 Hz) para confirmar
+PARE_CLEAR_SECONDS = 2.0      # ficar fora de PARE por isso encerra o "encontro" (novo obstáculo depois)
+PARE_REPEAT_SECONDS = 4.0     # espaçamento mínimo entre lembretes do mesmo PARE
+PARE_MAX_REPEATS = 2          # no máximo 2 lembretes extras; depois só volta a falar se ficar ≥10 cm mais perto
+PARE_CLOSER_CM = 10.0
+PARE_AGENT_MAX_AGE = 30.0     # resposta do agente para PARE só toca se for do obstáculo atual e recente
+AGENT_FALLBACK_DELAY = {"PARE": 6.0, "FALHA": 8.0, "AVISO": 10.0, "OLHAR": 35.0, "VOZ": 45.0}  # PARE/FALHA não usam mais o timer (falam na hora)
+
 VOICE_PHOTO_WAIT = 2.0  # em VOZ: espera a foto fresca da câmera por no máximo isso; depois responde sem foto
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Clipes de voz dos alertas (voz neural pt-BR, gerados offline com o runtime Supertonic/sherpa-onnx e
@@ -1240,6 +1254,9 @@ class Hub:
         self._aviso_announced = None  # {"cm","t","event_id"} do último AVISO que chamou o agente (anti-repetição)
         self._livre_since = None      # início do LIVRE contínuo na telemetria (rearma o AVISO depois de AVISO_CLEAR_SECONDS)
         self._fallback_spoken = {}    # event_id -> t: o clipe local de segurança já avisou por esse evento
+        self._pending_pare = None     # {"ev","cm","t","frames","last_cm","done","token"} PARE aguardando confirmação de persistência
+        self._pare_state = None       # {"cm","t","repeats","cloud_called","cloud_t","cloud_event_id"} obstáculo PARE em andamento
+        self._pare_clear_since = None # desde quando a telemetria saiu de PARE (para encerrar o encontro)
 
     # ---------- utilidades de áudio ----------
     def audio_duration(self, alert):
@@ -1449,17 +1466,38 @@ class Hub:
         return None
 
     def _track_zone_telemetry(self, kv):
-        """Telemetria contínua (TEL): depois de AVISO_CLEAR_SECONDS de LIVRE de verdade, rearma o AVISO
-        para o próximo obstáculo poder chamar o agente de novo."""
+        """Telemetria contínua (TEL), a ~17 Hz:
+        - confirma um PARE pendente quando a leitura persiste (3 quadros < 60 cm);
+        - encerra o 'encontro' de PARE depois de PARE_CLEAR_SECONDS fora de PARE;
+        - depois de AVISO_CLEAR_SECONDS de LIVRE de verdade, rearma o AVISO para o próximo obstáculo."""
         zone = kv.get("zone")
         now = time.time()
         try:
             med = float(kv.get("med")) if kv.get("med") not in (None, "-") else None
         except (TypeError, ValueError):
             med = None
-        if zone == "PARE" and med is not None and med < 3.0:
+        if zone == "PARE" and med is not None and med < PARE_MIN_CM:
             return  # eco curto espúrio (crosstalk), não é obstáculo: não quebra um LIVRE contínuo
+        confirmed = None
         with self.lock:
+            pp = self._pending_pare
+            if pp is not None and not pp["done"] and zone == "PARE" and (med is None or med < 60.0):
+                pp["frames"] += 1
+                if med is not None:
+                    pp["last_cm"] = med
+                if pp["frames"] >= PARE_CONFIRM_FRAMES:
+                    pp["done"] = True
+                    self._pending_pare = None
+                    confirmed = pp
+            if zone == "PARE":
+                self._pare_clear_since = None
+            elif self._pare_state is not None:
+                if self._pare_clear_since is None:
+                    self._pare_clear_since = now
+                elif (now - self._pare_clear_since) >= PARE_CLEAR_SECONDS:
+                    self.log("PARE encerrado: %.1f s fora de PARE (próximo PARE será tratado como novo obstáculo)" % (now - self._pare_clear_since))
+                    self._pare_state = None
+                    self._pare_clear_since = None
             if zone == "LIVRE":
                 if self._livre_since is None:
                     self._livre_since = now
@@ -1468,6 +1506,8 @@ class Hub:
                     self._aviso_announced = None
             else:
                 self._livre_since = None
+        if confirmed is not None:
+            self._confirm_pare(confirmed)
 
     # ---------- eventos ----------
     def handle_event(self, ev, allow_snapshot_request=True):
@@ -1495,11 +1535,19 @@ class Hub:
             return
         now = time.time()
         if zone == "PARE" and self.agent_voice:
-            # PARE real (o ruído <3 cm já saiu acima): passou algo bem perto → o próximo AVISO é situação nova
-            with self.lock:
-                if self._aviso_announced is not None:
-                    self.log("AVISO rearmado: houve PARE real (%.0f cm)" % d)
-                    self._aviso_announced = None
+            self._arm_pare_confirm(ev, d, now)
+            return
+        if zone == "FALHA" and self.agent_voice:
+            self._handle_falha_local(ev, now)
+            return
+        self._process_event(ev, now, allow_snapshot_request)
+
+    def _process_event(self, ev, now=None, allow_snapshot_request=True):
+        """Fluxo genérico (AVISO no modo agente; PARE/FALHA/AVISO no modo local com clipes): cooldown,
+        supressão de AVISO repetido, trigger ao agente e pedido de foto."""
+        zone = ev.get("zone")
+        d = ev.get("distance_cm")
+        now = time.time() if now is None else now
         with self.lock:
             lt = dict(self.last_trigger)
         same = lt["zone"] == zone
@@ -1534,6 +1582,136 @@ class Hub:
             snap = os.path.join(self.out, "latest.jpg")
             self.fire(ev, snap if os.path.exists(snap) else None)
             self.pending = None
+
+    # ---------- PARE/FALHA locais e imediatos (modo agente) ----------
+    def _arm_pare_confirm(self, ev, d, now):
+        """PARE ≥ PARE_MIN_CM não fala nem chama o agente na hora: espera ~200 ms de persistência na telemetria."""
+        cm = float(d) if isinstance(d, (int, float)) else None
+        with self.lock:
+            pp = self._pending_pare
+            if pp is not None and not pp["done"]:
+                if cm is not None and pp.get("cm") is not None and abs(cm - pp["cm"]) < 20.0:
+                    pp["frames"] += 1  # segundo EVENT PARE na mesma janela reforça a confirmação
+                return
+            token = object()
+            pp = {"ev": dict(ev), "cm": cm, "t": now, "frames": 0, "last_cm": cm, "done": False, "token": token}
+            self._pending_pare = pp
+        t = threading.Timer(PARE_CONFIRM_WINDOW, self._pare_confirm_timeout, args=(token,))
+        t.daemon = True
+        t.start()
+        self.log("PARE recebido (%s cm): confirmando persistência por até %.0f ms…" % (
+            "?" if cm is None else "%.1f" % cm, PARE_CONFIRM_WINDOW * 1000))
+
+    def _pare_confirm_timeout(self, token):
+        confirmed = None
+        dropped = None
+        with self.lock:
+            pp = self._pending_pare
+            if pp is not None and pp.get("token") is token:
+                if pp["done"]:
+                    return  # já confirmado pela telemetria
+                self._pending_pare = None
+                if pp["frames"] >= PARE_CONFIRM_FRAMES:
+                    pp["done"] = True
+                    confirmed = pp
+                else:
+                    dropped = pp
+        if confirmed is not None:
+            self._confirm_pare(confirmed)
+        elif dropped is not None:
+            self.log("PARE transitório ignorado: %.1f cm com %d leitura(s) em %.0f ms (eco curto/ruído; sem fala, sem agente)" % (
+                dropped.get("cm") if dropped.get("cm") is not None else -1.0, dropped["frames"], PARE_CONFIRM_WINDOW * 1000))
+
+    def _confirm_pare(self, pp):
+        ev = dict(pp["ev"])
+        cm = pp.get("last_cm") if pp.get("last_cm") is not None else pp.get("cm")
+        if cm is not None:
+            ev["distance_cm"] = cm
+        self.log("PARE confirmado (%.1f cm, %d leitura(s))" % (cm if cm is not None else -1.0, pp["frames"]))
+        self._on_confirmed_pare(ev)
+
+    def _handle_falha_local(self, ev, now):
+        """FALHA (sensor sem leitura) fala pelo clipe local na hora e NÃO chama o agente (não há foto a descrever)."""
+        with self.lock:
+            lt = dict(self.last_trigger)
+        if lt["zone"] == "FALHA" and (now - lt["t"]) < self.zones["FALHA"] * self.cooldown_scale:
+            self.log("cooldown FALHA: não repete agora")
+            return
+        with self.lock:
+            self.last_trigger = {"zone": "FALHA", "t": now}
+        ev["event_id"] = f"{int(time.time() * 1000)}-FALHA"
+        alert = self.voice.make_alert("FALHA", None)
+        alert.update({"agent": False, "local": True, "safety": True, "event_id": ev["event_id"]})
+        self.log("FALHA: clipe local imediato (agente não é chamado)")
+        self.voice._emit(alert)
+
+    def _on_confirmed_pare(self, ev):
+        """PARE confirmado: clipe local IMEDIATO (prioridade 3). O agente é chamado UMA vez por obstáculo só para
+        complementar com o contexto visual; repetição estática não fala nem gasta cota."""
+        cm = ev.get("distance_cm") if isinstance(ev.get("distance_cm"), (int, float)) else None
+        now = time.time()
+        speak = False
+        reason = ""
+        aviso_rearm = None
+        with self.lock:
+            st = self._pare_state
+            closer = bool(st is not None and cm is not None and st.get("cm") is not None and (st["cm"] - cm) >= PARE_CLOSER_CM)
+            if st is None:
+                st = {"cm": cm, "t": now, "repeats": 0, "cloud_called": False, "cloud_t": 0.0, "cloud_event_id": None}
+                self._pare_state = st
+                speak = True
+                reason = "novo obstáculo"
+            elif closer:
+                prev_cm = st.get("cm")
+                st.update({"cm": cm, "t": now, "repeats": 0})
+                speak = True
+                reason = "ficou %.0f cm mais perto" % (prev_cm - cm)
+            elif (now - st["t"]) >= PARE_REPEAT_SECONDS and st["repeats"] < PARE_MAX_REPEATS:
+                st["t"] = now
+                st["repeats"] += 1
+                if cm is not None:
+                    st["cm"] = cm
+                speak = True
+                reason = "lembrete %d/%d" % (st["repeats"], PARE_MAX_REPEATS)
+            else:
+                reason = "mesmo obstáculo a %.0f cm (aviso já dado há %.1f s; sem repetir nem chamar o agente)" % (
+                    st.get("cm") if st.get("cm") is not None else -1.0, now - st["t"])
+            cloud_ok = not st["cloud_called"]
+            if cloud_ok:
+                st["cloud_called"] = True
+                st["cloud_t"] = now
+            if self._aviso_announced is not None:
+                aviso_rearm = self._aviso_announced.get("cm")
+                self._aviso_announced = None
+            self.last_trigger = {"zone": "PARE", "t": now}
+            for k in [k for k, v in self.pending_agent.items() if v.get("zone") == "PARE" and now - v.get("t", 0.0) > 90.0]:
+                self.pending_agent.pop(k, None)
+            if aviso_rearm is not None:
+                self.log("AVISO rearmado: houve PARE real (%s cm)" % (("%.0f" % cm) if cm is not None else "?"))
+        if speak:
+            alert = self.voice.make_alert("PARE", cm)
+            alert.update({"agent": False, "local": True, "safety": True, "event_id": ev.get("event_id") or ("pare-%d" % int(now * 1000))})
+            self.log("PARE confirmado: clipe local imediato (%s) — %s" % (("%.1f cm" % cm) if cm is not None else "sem distância", reason))
+            self.voice._emit(alert)  # prioridade 3: interrompe qualquer áudio na hora
+        else:
+            self.log("PARE ignorado: %s" % reason)
+        if not cloud_ok:
+            return
+        ev = dict(ev)
+        ev["event_id"] = f"{int(time.time() * 1000)}-PARE"
+        with self.lock:
+            if self._pare_state is not None:
+                self._pare_state["cloud_event_id"] = ev["event_id"]
+            self.pending_agent[ev["event_id"]] = {"ev": ev, "zone": "PARE", "t": now}
+        self.pending = ev
+        if self.serial is not None:
+            self.send_serial(b"c")
+        else:
+            snap = os.path.join(self.out, "latest.jpg")
+            res = self.fire(ev, snap if os.path.exists(snap) else None)
+            self.pending = None
+            if not (res or {}).get("ok"):
+                self.log("PARE: agente não pôde ser acionado para o contexto visual (o clipe local já falou; sem fallback)")
 
     # ---------- voz decidida pelo agente (/say) ----------
     def _agent_fallback(self, event_id):
@@ -1601,6 +1779,32 @@ class Hub:
         alert = {"type": "alert", "ts": now_iso(), "epoch": time.time(), "zone": zone,
                  "distance_cm": ev.get("distance_cm"), "text": text, "clip": clip_url,
                  "agent": True, "event_id": event_id}
+        if zone == "PARE":
+            with self.lock:
+                st = self._pare_state
+                st_cloud_t = st.get("cloud_t", 0.0) if st else 0.0
+                st_ev = st.get("cloud_event_id") if st else None
+            if st is None or st_ev != event_id or (time.time() - st_cloud_t) > PARE_AGENT_MAX_AGE:
+                self.log(f"AGENTE PARE tardio ignorado: obstáculo já saiu do PARE ou resposta não é do encontro atual ({event_id})")
+                return alert
+            # o clipe local já disse "Pare!" na hora; o agente só complementa — não repetir a interjeição
+            cleaned = re.sub(r"^\s*pare\b[\s!.,;:—–-]*", "", text, flags=re.IGNORECASE).strip()
+            if cleaned and cleaned != text:
+                cleaned = cleaned[0].upper() + cleaned[1:]
+                alert["text"] = cleaned
+                text = cleaned
+                # o áudio do agente também começa com "Pare!" → gera o complemento limpo na voz local (TTS offline)
+                new_clip = None
+                if self.tts_local is not None:
+                    try:
+                        safe_id = "".join(ch for ch in event_id if ch.isalnum() or ch in "-_") or str(int(time.time()))
+                        out = os.path.join(self.agent_dir, f"agent-{safe_id}-ctx.wav")
+                        self.tts_local.synthesize(cleaned, out)
+                        new_clip = "/voice-agent/" + os.path.basename(out)
+                    except Exception as e:  # noqa: BLE001
+                        self.log(f"AGENTE PARE: TTS local falhou ({e!r}); fala o texto pelo sistema")
+                alert["clip"] = new_clip
+                clip_url = new_clip
         if zone == "AVISO":
             with self.lock:
                 already = event_id in self._fallback_spoken
